@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Id": "io.github.DronCorleone.uwc",
+        "Name": "UWC · Заряд устройств",
+        "Description": "Заряд выбранных беспроводных устройств на панелях Plasma",
+        "Icon": "battery-good-symbolic",
+        "Category": "System Information",
+        "Version": "1.0.0",
+        "Website": "https://github.com/DronCorleone/UWC",
+        "Authors": [{"Name": "UWC"}]
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
