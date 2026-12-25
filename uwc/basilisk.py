@@ -131,7 +131,10 @@ def _setting(dev, profile, name):
     if name == "stages":
         return stages(_get(dev, 4, 0x86, 38, bank))
     if name == "rate":
-        code = _get(dev, 0, 0xC0, 2, b"\x00")[1]
+        live = _get(dev, 0, 0xC0, 2, b"\x00")
+        saved = _get(dev, 0, 0xC0, 2, b"\x01")
+        code = live[1]
+        _check(live[0] == 0 and saved == bytes([1, code]), "Частоты опроса различаются")
         _check(code in [8000 // n for n in RATES])
         return 8000 // code
     if name == "idle":
@@ -326,33 +329,46 @@ def apply(path, snapshot, changes):
     """Preflight every change. Stop on conflicts and verify rollback on failure."""
     original = snapshot.values
     proposed = original | changes
-    clicks = {k for k, v in proposed.items() if k.startswith("button/") and v == block(1, 1, 1)}
-    if any(k.startswith("button/") for k in changes):
-        _check(clicks, "Сохраните левый щелчок хотя бы на одной кнопке")
+    primary = block(1, 1, 1)
+    # Wheel pulses cannot hold a primary click for a drag.
+    clicks = {f"button/{i}" for i in (1, 2, 3, 4, 5, 15, 96) if proposed.get(f"button/{i}") == primary}
+    edit_buttons = any(k.startswith("button/") for k in changes)
+    if edit_buttons:
+        _check(clicks, "Сохраните левый щелчок на основной, боковой или DPI-кнопке")
     names = [name for name, value in changes.items() if original.get(name) != value]
     if not names:
         return
     # Install a replacement primary click before moving the original. DPI last:
     # selecting a stage can also change the live sensitivity.
+    if "stages" in names:
+        _check("dpi" in original, "Не удалось прочитать текущий DPI")
+        if "dpi" not in names:
+            names.append("dpi")
     names.sort(key=lambda k: 0 if k in clicks else 3 if k == "dpi" else 2 if k == "rate" else 1)
     plan = {key: commands(snapshot, key, proposed[key]) for key in names}
     undo = {key: commands(snapshot, key, original[key]) for key in names}
-    if "stages" in plan and "dpi" in original:
-        undo["dpi"] = commands(snapshot, "dpi", original["dpi"])
+    preflight = set(undo)
+    if edit_buttons:
+        preflight.update(clicks)
     with razer._open(path) as dev:
         _check(identify(dev) == snapshot.profile, "Изменился профиль. Обновите данные")
         if any(key.startswith(("button/", "shift/")) and int(proposed[key][:2], 16) in MACRO_MODES
                for key in names):
             from .mouse_macros import inventory
             _check(snapshot.macros == inventory(dev), "Изменился список макросов")
-        for key in undo:
+        for key in preflight:
             _check(_setting(dev, snapshot.profile, key) == original[key],
                    f"Параметр «{key}» уже изменился. Обновите данные")
         attempted = []
         try:
             for key in names:
+                if key == "dpi" and "stages" in plan and _setting(dev, snapshot.profile, key) == proposed[key]:
+                    continue
                 attempted.append(key)
                 _write(dev, snapshot, key, proposed[key], plan[key])
+            _check(identify(dev) == snapshot.profile)
+            for key in preflight:
+                _check(_setting(dev, snapshot.profile, key) == proposed[key])
         except (OSError, SettingsError) as error:
             failed = []
             rollback = list(reversed(attempted))
@@ -361,7 +377,10 @@ def apply(path, snapshot, changes):
             for key in rollback:
                 try:
                     _check(identify(dev) == snapshot.profile)
-                    if _setting(dev, snapshot.profile, key) != original[key]:
+                    if key in clicks:
+                        _check(not any(original[k] == primary for k in failed))
+                    # An interrupted dual-bank update can leave the two rates unequal.
+                    if key in ("rate", "tracking") or _setting(dev, snapshot.profile, key) != original[key]:
                         _write(dev, snapshot, key, original[key], undo[key])
                 except (OSError, SettingsError):
                     failed.append(key)

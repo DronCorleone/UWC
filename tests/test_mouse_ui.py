@@ -95,3 +95,10 @@ class MouseTests(unittest.TestCase):
                 buttons["Записать макрос"].click()
                 start.call_args.args[0]()
                 write.assert_called_once_with(b"path", self.snap, "Test", [["key", 4]])
+
+    def test_editing_inactive_stage_keeps_live_dpi(self):
+        self.editor.x.setValue(1800)
+        self.editor.rows[0][0].setValue(1200)
+        self.assertEqual(self.editor.changes()["dpi"], [1800, 1800])
+        self.editor.pick_stage(2)
+        self.assertNotIn("dpi", self.editor.changes())

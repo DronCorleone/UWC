@@ -7,7 +7,7 @@ from copy import deepcopy
 from PySide6.QtCore import QThread, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QColorDialog, QComboBox, QDialog, QGridLayout, QInputDialog,
+    QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QGridLayout, QInputDialog,
     QLabel, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget, QWidget,
 )
 
@@ -243,7 +243,12 @@ class MouseDialog(QDialog):
         row(box, self.reload, self.revert, None, self.done_button, self.commit)
         for btn in (self.reload, self.revert, self.done_button, self.commit):
             btn.setAutoDefault(False)
+        QApplication.instance().aboutToQuit.connect(self.wait_for_task)
         self.start()
+
+    def wait_for_task(self):
+        if self.task:
+            self.task.wait()
 
     def changes(self):
         if not self.snapshot:
@@ -390,9 +395,9 @@ class MouseDialog(QDialog):
     def pick_stage(self, index):
         if index <= self.count.value():
             self.active.setValue(index)
-            self.stages_changed()
+            self.stages_changed(select=True)
 
-    def stages_changed(self):
+    def stages_changed(self, value=None, *, select=False):
         n = self.count.value()
         self.active.setMaximum(n)
         for i, pair in enumerate(self.rows):
@@ -402,8 +407,10 @@ class MouseDialog(QDialog):
                 widget.setEnabled(i < n)
         rows = [[x.value(), y.value()] for x, y in self.rows[:n]]
         active = self.active.value()
+        previous, old_rows = self.draft["stages"]
+        sync = select or active != previous or rows[active-1] != old_rows[previous-1]
         self.edit("stages", [active, rows])
-        if "dpi" in self.draft:
+        if sync and "dpi" in self.draft:
             x, y = rows[active-1]
             self.locked.setChecked(x == y)
             self.x.setValue(x)

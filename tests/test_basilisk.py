@@ -67,3 +67,51 @@ class ProtocolTests(unittest.TestCase):
     @patch("uwc.basilisk._get", return_value=bytes.fromhex("020100ab00ffff")+bytes(73))
     def test_link(self, _):
         self.assertEqual(b.paired(Mock()), [b.PID])
+
+    @patch("uwc.razer._open")
+    @patch("uwc.basilisk.identify", return_value=1)
+    @patch("uwc.basilisk.time.sleep")
+    def test_stage_write_preserves_live_override(self, *_):
+        self.snap.values["dpi"] = [900, 950]
+        current = self.snap.values.copy()
+        updated = [2, [[850, 850], [2400, 2400]]]
+
+        def write(dev, group, cmd, args, route):
+            if cmd == 6:
+                current["stages"] = b.stages(args)
+                current["dpi"] = [2400, 2400]
+            else:
+                current["dpi"] = list(b.struct.unpack_from(">HH", args, 1))
+
+        with patch.object(b, "_setting", side_effect=lambda d, p, k: current[k]), \
+                patch.object(b, "_set", side_effect=write):
+            b.apply(b"path", self.snap, {"stages": updated})
+        self.assertEqual(current, self.snap.values | {"stages": updated})
+
+    @patch("uwc.razer._open")
+    @patch("uwc.basilisk.identify", return_value=1)
+    @patch("uwc.basilisk.time.sleep")
+    def test_primary_click_survives_failed_rollback(self, *_):
+        current = self.snap.values.copy()
+        primary = current["button/1"]
+        self.snap.values["button/9"] = b.block(1, 1, 9)
+        with self.assertRaises(b.SettingsError):
+            b.apply(b"path", self.snap, {"button/1": b.block(0), "button/9": primary})
+
+        def write(dev, group, cmd, args, route):
+            if args[1] == 1 and args[3:].hex() == primary:
+                raise OSError()
+            current[f"button/{args[1]}"] = args[3:].hex()
+            self.assertIn(primary, (current["button/1"], current["button/4"]))
+            if args[1] == 1:
+                raise OSError()
+
+        with patch.object(b, "_setting", side_effect=lambda d, p, k: current[k]), \
+                patch.object(b, "_set", side_effect=write), self.assertRaisesRegex(b.SettingsError, "вручную"):
+            b.apply(b"path", self.snap, {"button/1": b.block(0), "button/4": primary})
+        self.assertEqual(current["button/4"], primary)
+
+    def test_rate_checks_both_banks(self):
+        with patch.object(b, "_get", side_effect=[b"\0\x08", b"\x01\x04"]):
+            with self.assertRaises(b.SettingsError):
+                b._setting(None, 1, "rate")
