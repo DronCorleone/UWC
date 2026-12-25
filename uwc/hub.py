@@ -5,7 +5,7 @@ import subprocess
 
 import hid
 
-from . import razer, receivers as rx, system
+from . import blackshark, razer, receivers as rx, system
 from .model import Device
 
 
@@ -65,6 +65,16 @@ def audio(outputs):
                     item.note = "   ".join(f"{labels[k]} {v}%" for k, v in item.parts.items())
                 except TimeoutError:
                     pass
+                except OSError:
+                    read_error(item, path)
+            else:
+                try:
+                    item.battery, item.charging = blackshark.read(path)
+                    item.state = "online"
+                except TimeoutError:
+                    item.note = "Нет ответа от гарнитуры"
+                except PermissionError:
+                    item.note = "Нет доступа к HID · установите правило 70-uwc-blackshark.rules"
                 except OSError:
                     read_error(item, path)
             candidates = outputs.get(product, [])
