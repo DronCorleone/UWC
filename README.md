@@ -1,8 +1,90 @@
 # UWC · Universal Wireless Controller
 
-A Linux desktop hub for wireless peripherals. The first target is reading a
-paired mouse's battery and charging state through the Razer Mouse Dock Pro
-(`1532:00a4`) without changing pairing or taking over input devices.
+[![Tests](https://github.com/DronCorleone/UWC/actions/workflows/tests.yml/badge.svg)](https://github.com/DronCorleone/UWC/actions/workflows/tests.yml)
 
-Hardware captures and machine-specific diagnostics belong in the ignored
-`local/` directory.
+Локальный хаб беспроводных устройств для Linux. Показывает заряд мыши через
+встроенный приёмник Razer Mouse Dock Pro, даже если OpenRazer видит только станцию.
+Работает в окне, в системном трее и в терминале. Интерфейс на русском языке.
+
+![Окно UWC с демонстрационными данными](docs/desktop.png)
+
+## Возможности
+
+| Устройство или служба | Что доступно |
+| --- | --- |
+| Razer Mouse Dock Pro `1532:00a4` | Заряд, отдельный флаг зарядки, чувствительность X/Y. По команде пользователя можно задать одинаковый DPI для обеих осей. |
+| Keychron Link `3434:d030` | Состояние связи и код модели клавиатуры. Заряд недоступен. |
+| Sony INZONE Buds `054c:0ec2` | Заряд каждого наушника и последнее переданное значение для кейса. Общий процент равен меньшему из доступных значений наушников. Громкость и выключение звука в системе. |
+| Razer BlackShark V2 Pro `1532:0555` | Наличие USB-приёмника, системная громкость и выключение звука. |
+| Steam Controller Puck `28de:1304` | Наличие приёмника. |
+| Bluetooth через BlueZ | Сопряжённые и подключённые устройства, подключение и отключение, заряд при наличии Battery1. |
+| UPower | Дополнительные устройства с системной телеметрией питания. |
+
+«Только приёмник» означает, что UWC видит адаптер, но не может подтвердить радиосвязь.
+У спящей мыши показания могут исчезнуть. Подвигайте мышью и нажмите кнопку обновления.
+Заряд кейса INZONE может отставать от фактического. Для управления звуком требуется
+однозначное соответствие между приёмником и выходом в `pactl`.
+
+## Запуск
+
+Python 3.10+ и Linux с доступом к нужным узлам hidraw. Для CachyOS и Arch Linux
+установите недостающие зависимости и выполните в каталоге проекта
+
+```sh
+sudo pacman -S --needed python python-hidapi pyside6 python-dbus upower bluez libpulse
+python3 -m uwc
+```
+
+Команда `./install.sh` добавляет ярлык UWC в меню и `~/.local/bin/uwc`.
+Установка использует текущий каталог проекта и выбранный интерпретатор Python.
+После перемещения каталога запустите установку повторно. Для удаления ярлыка
+и команды используйте `./install.sh --uninstall`. Автозапуск не включается.
+
+В окне выберите устройство слева. Опрос идёт каждые 10 секунд. Порог уведомлений
+по умолчанию составляет 20 %, значение 0 отключает их. Крестик сворачивает окно
+в трей, если он доступен. Для завершения выберите «Выход» в меню значка.
+
+```sh
+python3 -m uwc --tray
+python3 -m uwc --list
+python3 -m uwc --json
+python3 -m uwc --json --watch 10
+python3 -m unittest -v
+```
+
+Для терминала достаточно Python и пакета `hidapi`. При отсутствии D-Bus или
+`pactl` соответствующие функции отключаются. В JSON отсутствующие показания
+пропускаются. Имена Bluetooth-устройств могут содержать личные данные.
+
+## Mouse Dock Pro
+
+UWC обращается к HID-интерфейсу 0 с помощью 90-байтных feature reports.
+Первый адрес мыши — `0x1f`. Если мышь не отвечает, UWC пробует `0x2c`.
+Ответы проверяются по адресу, команде, длине и контрольной сумме.
+Уровень батареи (`07 80`) и зарядка (`07 84`) независимы. На реальном доке
+проверен переход с 100 % без зарядки на 100 % с зарядкой и обратно.
+
+Чтение DPI использует `04 85`. Изменение DPI экспериментальное. Только после
+подтверждения в диалоге отправляется команда `04 05` для текущего значения
+в диапазоне 100–16000 с последующим чтением. Запись проверена на имитации
+устройства. UWC не редактирует таблицу ступеней DPI, сопряжение или прошивку.
+
+При ошибке доступа проверьте права на HID-интерфейс нужного приёмника
+и правила udev для своей системы. Установка UWC не меняет права устройств
+или драйверы. Запуск приложения от root не требуется.
+
+## Разработка
+
+Новые источники возвращают объекты `Device` из `uwc/model.py` и подключаются
+в `uwc/hub.py`. Опрос и команды выполняются в рабочем потоке Qt.
+Для тестов физические устройства не нужны. Локальные диагностические файлы
+храните в игнорируемом каталоге `local/`.
+
+Описание команд и форматов данных можно сверить с проектами
+[OpenRazer](https://github.com/openrazer/openrazer/blob/master/driver/razerchromacommon.c),
+[razerd](https://github.com/GregDuhamel/razerd),
+[OpenINZONE](https://github.com/penguinwokrs/openinzone/blob/main/docs/PROTOCOL.md)
+и [Keychron Vial](https://github.com/Tymon3310/keychron-vial/blob/main/docs/launcher/bridge-dongle-protocol.md).
+Системные интерфейсы описаны в документации
+[BlueZ](https://bluez.readthedocs.io/en/latest/device-api/) и
+[UPower](https://upower.freedesktop.org/docs/Device.html).
