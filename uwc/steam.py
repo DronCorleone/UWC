@@ -71,18 +71,19 @@ def controllers():
         slots = groups.setdefault(port, {})
         if h["usage"] == 1 and interface < 6:
             slots[interface - 1] = h["path"]
-    for slots in groups.values():
+    for port, slots in groups.items():
+        prefix = f"steam:{port.name}:"
         try:
             live = listen(slots)
         except OSError:
             yield Device("Steam Controller Puck", "gamepad", "USB", "error",
-                         note="Нет доступа к интерфейсам контроллера")
+                         panel_id=prefix + "1", note="Нет доступа к интерфейсам контроллера")
             continue
         if not live:
             yield Device("Steam Controller Puck", "gamepad", "USB", "receiver",
-                         note="Включите контроллер для чтения заряда")
+                         panel_id=prefix + "1", note="Включите контроллер для чтения заряда")
         for slot, value in live.items():
             name = "Steam Controller" + (f" · {slot}" if len(live) > 1 else "")
             battery, charging = value if value is not None else (None, None)
             yield Device(name, "gamepad", f"Steam Puck · {slot}", "online",
-                         battery, charging)
+                         battery, charging, panel_id=prefix + str(slot))

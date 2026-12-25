@@ -22,12 +22,13 @@ class Device:
     v6_max: bool = False
     manual_allowed: bool = False
     # Local handles never appear in JSON, logs or the UI.
+    panel_id: str = field(default="", repr=False)
     sink: int | None = field(default=None, repr=False)
     bluez: str | None = field(default=None, repr=False)
     mouse: bytes | None = field(default=None, repr=False)
 
     def public(self):
-        hidden = {"sink", "bluez", "mouse", "manual", "v6_max", "manual_allowed"}
+        hidden = {"panel_id", "sink", "bluez", "mouse", "manual", "v6_max", "manual_allowed"}
         data = {k: v for k, v in vars(self).items() if k not in hidden and v is not None}
         if self.manual:
             data["manual"] = {**asdict(self.manual), "source": "Fn+B", "range": self.manual.bounds}

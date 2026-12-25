@@ -83,3 +83,26 @@ class DesktopTests(unittest.TestCase):
             click("Сбросить")
             self.assertIsNone(board.manual)
             self.assertIsNone(gui.keychron.load())
+
+    def test_panel_flag_tracks_selection_and_updates_immediately(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            self.window.panel = gui.panel.Panel(gui.QSettings(tmp + "/ui.ini", gui.QSettings.IniFormat))
+            self.update([Device("Mouse", "mouse", "USB", "online", 70),
+                         Device("Headset", "headset", "USB", "online", 98)])
+
+            def pin():
+                self.app.processEvents()
+                return next(w for w in self.window.findChildren(gui.QCheckBox, "panelPin")
+                            if w.isVisible())
+
+            self.assertFalse(pin().isChecked())
+            pin().click()
+            self.assertEqual(json.loads(self.window.panel.Devices())[0]["text"], "70%")
+            self.window.select(1)
+            self.assertFalse(pin().isChecked())
+            self.window.select(0)
+            self.assertTrue(pin().isChecked())
+            pin().click()
+            self.assertEqual(self.window.panel.Devices(), "[]")

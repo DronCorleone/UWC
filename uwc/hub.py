@@ -3,6 +3,7 @@
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from . import basilisk, blackshark, keychron, razer, receivers as rx, system
 from .model import Device
@@ -15,9 +16,14 @@ def read_error(item, path):
                  else "Не удалось прочитать ответ")
 
 
+def usb_port(path):
+    node = Path("/sys/class/hidraw") / os.path.basename(os.fsdecode(path)) / "device"
+    return node.resolve().parents[1].name if node.exists() else node.parent.name
+
+
 def mice():
     for path in razer.paths():
-        item = Device("Мышь Razer", "mouse", "Mouse Dock Pro", "online")
+        item = Device("Мышь Razer", "mouse", "Mouse Dock Pro", "online", panel_id=usb_port(path))
         try:
             mouse = razer.read(path)
             item.battery, item.charging, item.dpi = mouse.battery, mouse.charging, mouse.dpi
@@ -36,7 +42,7 @@ def mice():
 
 def keyboards():
     for path in rx.paths(rx.KEYCHRON, 0xFF60):
-        item = Device("Keychron Link", "keyboard", "USB", "receiver")
+        item = Device("Keychron Link", "keyboard", "USB", "receiver", panel_id=f"keyboard:{usb_port(path)}:0")
         try:
             slots = rx.keyboard(path)
         except TimeoutError:
@@ -46,10 +52,10 @@ def keyboards():
             slots = []
         if not slots:
             yield item
-        for model, online in slots:
+        for slot, (model, online) in enumerate(slots):
             name = "Keychron V6 Max" if model == keychron.V6_MAX else "Клавиатура Keychron"
             yield Device(name, "keyboard", "Keychron Link", "online" if online else "offline",
-                         v6_max=model == keychron.V6_MAX,
+                         v6_max=model == keychron.V6_MAX, panel_id=f"keyboard:{usb_port(path)}:{slot}",
                          note="" if model == keychron.V6_MAX else model.upper())
 
 
@@ -58,7 +64,7 @@ def audio(outputs):
                                 (rx.BLACKSHARK, 0xFF00, "Razer BlackShark V2 Pro")]:
         paths = rx.paths(product, page)
         for path in paths:
-            item = Device(name, "buds" if product == rx.SONY else "headset", "USB", "receiver")
+            item = Device(name, "buds" if product == rx.SONY else "headset", "USB", "receiver", panel_id=f"{product}:{usb_port(path)}")
             if product == rx.SONY:
                 try:
                     item.parts = rx.buds(path)

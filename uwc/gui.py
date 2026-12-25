@@ -8,11 +8,11 @@ from PySide6.QtCore import QObject, QSettings, QStandardPaths, QThread, QTimer, 
 from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox,
+    QApplication, QCheckBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox,
     QProgressBar, QPushButton, QScrollArea, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from . import basilisk, hub, keychron, razer, system
+from . import basilisk, hub, keychron, panel, razer, system
 from .art import Artwork, icon
 from .model import STATES
 
@@ -139,6 +139,8 @@ class Window(QWidget):
         self.setMinimumSize(840, 590)
         self.resize(930, 640)
         self.settings = QSettings("UWC", "UWC")
+        self.panel = panel.Panel(self.settings, self)
+        self.panel.selected.connect(self.show_device)
         self.devices = []
         self.selected = 0
         self.notified = set()
@@ -218,6 +220,14 @@ class Window(QWidget):
         if reason == QSystemTrayIcon.Trigger:
             self.reveal()
 
+    def show_device(self, index):
+        self.select(index)
+        self.reveal()
+
+    def pin_device(self, identity, checked):
+        self.panel.toggle(identity, checked)
+        self.panel.update(self.devices, self.threshold)
+
     def reveal(self):
         self.showNormal()
         self.raise_()
@@ -232,6 +242,7 @@ class Window(QWidget):
 
     def shutdown(self):
         self.timer.stop()
+        self.panel.close()
         self.tray.hide()
         self.thread.quit()
         self.thread.wait()
@@ -254,6 +265,7 @@ class Window(QWidget):
             self.stamp.setText(time.strftime("Обновлено в %H:%M:%S"))
         self.warning.setText("  ·  ".join(warnings))
         self.warning.setVisible(bool(warnings))
+        self.panel.update(devices, self.threshold)
         self.update_tooltip(devices)
         self.check_levels(devices)
         if devices != self.devices or not devices:
@@ -285,6 +297,7 @@ class Window(QWidget):
             self.show_threshold()
             self.notified.clear()
             self.check_levels(self.devices)
+            self.panel.update(self.devices, self.threshold)
 
     def check_levels(self, devices):
         for d in devices:
@@ -319,6 +332,14 @@ class Window(QWidget):
         extra = "   ·   2,4 ГГц" if d.source in ("Mouse Dock Pro", "Keychron Link") else ""
         line.addWidget(label("  /   " + d.source + extra))
         line.addStretch()
+        identity = panel.keys(self.devices)[index]
+        pin = QCheckBox("На панелях задач")
+        pin.setObjectName("panelPin")
+        pin.setCursor(Qt.PointingHandCursor)
+        pin.setToolTip("Показывать значок устройства и заряд на всех панелях с виджетом UWC")
+        pin.setChecked(identity in self.panel.pins)
+        pin.toggled.connect(lambda checked: self.pin_device(identity, checked))
+        line.addWidget(pin)
         self.detail.addLayout(line)
         self.detail.addWidget(Artwork(d.kind, d.manual.keys if d.manual else 0), 1)
         if d.battery is not None:
@@ -423,6 +444,7 @@ class Window(QWidget):
         self.devices[self.selected].manual = keychron.load()
         self.select(self.selected)
         self.update_tooltip(self.devices)
+        self.panel.update(self.devices, self.threshold)
 
     def action_card(self, title, value, text, callback, other=None):
         box = self.card()
@@ -473,6 +495,8 @@ def run(tray_only):
     if not server.listen(name):
         raise SystemExit(server.errorString())
     window = Window()
+    if not window.panel.serve():
+        print("UWC: panel D-Bus service unavailable", file=sys.stderr)
 
     def activate():
         connection = server.nextPendingConnection()

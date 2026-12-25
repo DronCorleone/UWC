@@ -66,7 +66,7 @@ def power_devices(connection):
             level = None
         charging = {1: True, 2: False, 4: False}.get(props.get("State"))
         item = Device(str(props.get("Model") or "Периферия"), kind, "UPower", "online",
-                      round(level) if level is not None else None, charging)
+                      round(level) if level is not None else None, charging, panel_id="power:" + str(path))
         yield str(props.get("NativePath", "")), item
 
 
