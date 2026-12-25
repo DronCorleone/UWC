@@ -3,10 +3,9 @@
 import os
 import subprocess
 
-import hid
-
 from . import blackshark, razer, receivers as rx, system
 from .model import Device
+from .steam import controllers
 
 
 def read_error(item, path):
@@ -81,12 +80,6 @@ def audio(outputs):
             if len(paths) == len(candidates) == 1:
                 item.sink, item.volume, item.muted = candidates[0]
             yield item
-
-
-def controllers():
-    for h in hid.enumerate(*rx.STEAM):
-        if h["interface_number"] == 6 and h["usage_page"] == 0xFF00:
-            yield Device("Steam Controller Puck", "gamepad", "USB", "receiver")
 
 
 def scan():
