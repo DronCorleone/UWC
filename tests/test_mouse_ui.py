@@ -54,7 +54,8 @@ class MouseTests(unittest.TestCase):
 
     def test_binding_round_trip(self):
         for value in [*b.ACTIONS.values(), "06010501900190", b.block(2, 2, 3, 5),
-                      b.block(14, 3, 2, 0, 50), b.block(3, 3, 0, 1, 2)]:
+                      b.block(14, 3, 2, 0, 50), b.block(3, 3, 0, 1, 2),
+                      *(b.block(i, 2, 0, 1) for i in (4, 5, 15))]:
             with self.subTest(value=value):
                 d = ui.BindingDialog(self.editor, "Test", value, (1,))
                 self.assertEqual(d.value(), value)
@@ -75,3 +76,22 @@ class MouseTests(unittest.TestCase):
         with patch.object(ui, "yes", return_value=False), patch.object(self.editor, "start") as start:
             self.editor.apply_changes()
             start.assert_not_called()
+
+    def test_macro_editor_requires_confirmation(self):
+        from PySide6.QtWidgets import QLineEdit, QListWidget, QPushButton
+        from uwc import mouse_macros
+
+        tab = self.editor.tabs.widget(5)
+        buttons = {w.text(): w for w in tab.findChildren(QPushButton)}
+        name = next(w for w in tab.findChildren(QLineEdit) if w.placeholderText())
+        name.setText("Test")
+        buttons["Добавить шаг"].click()
+        self.assertEqual(tab.findChild(QListWidget).count(), 1)
+        with patch.object(mouse_macros, "create") as write, patch.object(self.editor, "start") as start:
+            with patch.object(ui, "yes", return_value=False):
+                buttons["Записать макрос"].click()
+                start.assert_not_called()
+            with patch.object(ui, "yes", return_value=True):
+                buttons["Записать макрос"].click()
+                start.call_args.args[0]()
+                write.assert_called_once_with(b"path", self.snap, "Test", [["key", 4]])

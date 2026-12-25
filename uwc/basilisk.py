@@ -172,7 +172,8 @@ class Snapshot:
     assigned: tuple
     firmware: str
     values: dict
-    macros: tuple = ()
+    macros: tuple | None = ()
+    macro_names: dict | None = None
 
 
 def inspect(path):
@@ -200,13 +201,11 @@ def inspect(path):
                 continue
         _check(profile == identify(dev), "Профиль изменился во время чтения")
         try:
-            count = int.from_bytes(_get(dev, 6, 0x80, 2), "big")
-            listing = _get(dev, 6, 0x8B, 80)
-            _check(count <= 38 and int.from_bytes(listing[2:4], "big") == count)
-            macros = tuple(struct.unpack_from(f">{count}H", listing, 4))
+            from .mouse_macros import inventory as macro_ids, titles
+            macros = macro_ids(dev)
         except (SettingsError, OSError):
             macros = None
-        return Snapshot(profile, slots, version, values, macros)
+        return Snapshot(profile, slots, version, values, macros, titles(dev, macros) if macros else {})
 
 
 def block(*values):
@@ -229,6 +228,9 @@ ACTIONS = {
 }
 
 
+MACRO_MODES = {3: "Повторить", 4: "Пока зажата", 5: "До второго нажатия", 15: "По шагам"}
+
+
 def valid_button(value, macros):
     if value in ACTIONS.values():
         return True
@@ -239,6 +241,8 @@ def valid_button(value, macros):
         return 4 <= b[3] <= 115 and not any(b[4:])
     if b[:3] in (b"\x06\x05\x05", b"\x06\x01\x05"):
         return bool(_xy(*struct.unpack(">HH", b[3:])))
+    if b[0] in MACRO_MODES and b[0] != 3:
+        return b[1] == 2 and int.from_bytes(b[2:4], "big") in (macros or ()) and not any(b[4:])
     if b[:2] == b"\x03\x03":
         return int.from_bytes(b[2:4], "big") in (macros or ()) and b[4] > 0 and not any(b[5:])
     if b[:2] == b"\x0e\x03":
@@ -337,6 +341,10 @@ def apply(path, snapshot, changes):
         undo["dpi"] = commands(snapshot, "dpi", original["dpi"])
     with razer._open(path) as dev:
         _check(identify(dev) == snapshot.profile, "Изменился профиль. Обновите данные")
+        if any(key.startswith(("button/", "shift/")) and int(proposed[key][:2], 16) in MACRO_MODES
+               for key in names):
+            from .mouse_macros import inventory
+            _check(snapshot.macros == inventory(dev), "Изменился список макросов")
         for key in undo:
             _check(_setting(dev, snapshot.profile, key) == original[key],
                    f"Параметр «{key}» уже изменился. Обновите данные")

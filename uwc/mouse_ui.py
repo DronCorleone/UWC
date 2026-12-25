@@ -114,6 +114,10 @@ KEYS = {**{chr(65+i): 4+i for i in range(26)}, **{str((i+1) % 10): 30+i for i in
 MODIFIERS = ("Ctrl", "Shift", "Alt", "Super", "R Ctrl", "R Shift", "AltGr", "R Super")
 
 
+def macro_choices(ids, names):
+    return {f"{i} · {names[i]}" if names and i in names else f"Макрос {i}": i for i in ids}
+
+
 def describe(value):
     for text, action in b.ACTIONS.items():
         if action == value:
@@ -127,13 +131,14 @@ def describe(value):
         return "Удержание · %d × %d DPI" % struct.unpack(">HH", data[3:])
     if data[:2] == b"\x0e\x03":
         return f"Повтор · {b.BUTTONS.get(data[2], '?')} · {int.from_bytes(data[3:5], 'big')} мс"
-    if data[:2] == b"\x03\x03":
-        return f"Макрос {int.from_bytes(data[2:4], 'big')} × {data[4]}"
+    if data[0] in b.MACRO_MODES:
+        play = f"× {data[4]}" if data[0] == 3 else b.MACRO_MODES[data[0]]
+        return f"Макрос {int.from_bytes(data[2:4], 'big')} · {play}"
     return "Особое назначение"
 
 
 class BindingDialog(QDialog):
-    def __init__(self, parent, title, value, macros):
+    def __init__(self, parent, title, value, macros, names=None):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setMinimumWidth(440)
@@ -144,7 +149,7 @@ class BindingDialog(QDialog):
                                "Повтор щелчка": "repeat"}
         if macros:
             options["Макрос из памяти мыши"] = "macro"
-        kind = {2: "key", 6: "clutch", 14: "repeat", 3: "macro"}.get(data[0])
+        kind = {2: "key", 6: "clutch", 14: "repeat", **dict.fromkeys(b.MACRO_MODES, "macro")}.get(data[0])
         if value in b.ACTIONS.values():
             kind = value
         self.clutch_length = data[1] if kind == "clutch" else 5
@@ -176,10 +181,14 @@ class BindingDialog(QDialog):
                 self.delay = spin(20, 1000, int.from_bytes(data[3:5], "big") if kind == part else 100, 10, " мс")
                 row(form, self.click, self.delay)
             elif macros:
-                self.macro = combo({f"Макрос {i}": i for i in macros},
+                self.macro = combo(macro_choices(macros, names),
                                    int.from_bytes(data[2:4], "big") if kind == part else macros[0])
                 self.times = spin(1, 255, data[4] if kind == part else 1)
-                row(form, self.macro, label("Повторов"), self.times)
+                self.play = combo({v: k for k, v in b.MACRO_MODES.items()}, data[0] if kind == part else 3)
+                self.times.setVisible(self.play.currentData() == 3)
+                self.play.currentIndexChanged.connect(lambda: self.times.setVisible(self.play.currentData() == 3))
+                form.addWidget(self.macro)
+                row(form, self.play, self.times)
         self.action.currentIndexChanged.connect(self.update_form)
         self.update_form()
         row(box, None, button("Отмена", self.reject), button("Выбрать", self.accept))
@@ -198,7 +207,11 @@ class BindingDialog(QDialog):
         if kind == "repeat":
             return b.block(14, 3, self.click.currentData(), *self.delay.value().to_bytes(2, "big"))
         if kind == "macro":
-            return b.block(3, 3, *self.macro.currentData().to_bytes(2, "big"), self.times.value())
+            mode = self.play.currentData()
+            number = self.macro.currentData().to_bytes(2, "big")
+            if mode != 3:
+                return b.block(mode, 2, *number)
+            return b.block(3, 3, *number, self.times.value())
         return kind
 
 
@@ -283,7 +296,7 @@ class MouseDialog(QDialog):
             page.deleteLater()
         for title, builder in [("Чувствительность", self.sensitivity), ("Колесо и питание", self.wheel),
                                ("Кнопки", self.bindings), ("Подсветка", self.lighting),
-                               ("Профили", self.profiles)]:
+                               ("Профили", self.profiles), ("Макросы", self.macros)]:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             content = QWidget()
@@ -462,7 +475,7 @@ class MouseDialog(QDialog):
 
     def bind_callback(self, key, title, widget):
         def choose():
-            dialog = BindingDialog(self, title, self.draft[key], self.snapshot.macros)
+            dialog = BindingDialog(self, title, self.draft[key], self.snapshot.macros, self.snapshot.macro_names)
             if dialog.exec() == QDialog.Accepted and dialog.action.currentIndex() >= 0:
                 value = dialog.value()
                 self.edit(key, value)
@@ -590,3 +603,90 @@ class MouseDialog(QDialog):
         self.draft = deepcopy(self.snapshot.values | preset)
         self.render()
         self.tabs.setCurrentIndex(0)
+
+    def macros(self, box):
+        from PySide6.QtWidgets import QListWidget, QLineEdit
+        from . import mouse_macros
+
+        if self.snapshot.macros is None:
+            heading(box, "Нет ответа от памяти макросов")
+            return
+        heading(box, "Память мыши", "Экспериментально. Новый макрос записывается в свободный слот. Назначьте его кнопке после записи.")
+        existing = combo(macro_choices(self.snapshot.macros, self.snapshot.macro_names),
+                         self.snapshot.macros[0] if self.snapshot.macros else None)
+        existing.setMinimumWidth(180)
+        existing.setMaximumWidth(420)
+
+        def delete():
+            number = existing.currentData()
+            self.memory_action(f"Удалить макрос {number} из памяти мыши без возможности отмены?",
+                               lambda: mouse_macros.remove(self.path, self.snapshot, number))
+
+        remove = button("Удалить из памяти", delete)
+        can_check = all(f"shift/{slot}" in self.snapshot.values for slot in b.BUTTONS)
+        remove.setEnabled(bool(self.snapshot.macros) and can_check)
+        if not can_check:
+            remove.setToolTip("Мышь не позволяет проверить назначения второго слоя.")
+        existing.setEnabled(bool(self.snapshot.macros))
+        if not self.snapshot.macros:
+            existing.setPlaceholderText("Нет макросов")
+        row(box, existing, None, remove)
+        heading(box, "Новая последовательность")
+        name = QLineEdit()
+        name.setPlaceholderText("Название макроса")
+        name.setMaxLength(40)
+        name.setMinimumHeight(32)
+        box.addWidget(name)
+        kind = combo({"Клавиша": "key", "Щелчок": "click", "Колесо": "wheel", "Пауза": "pause"}, "key")
+        key = combo(KEYS, 4)
+        click = combo({b.BUTTONS[i]: i for i in range(1, 6)}, 1)
+        wheel = combo({"Вверх": 1, "Вниз": -1}, 1)
+        pause = spin(1, 60000, 100, 10, " мс")
+        steps = QListWidget()
+        steps.setStyleSheet("background: #131a22; border-radius: 7px; padding: 6px;")
+        steps.setMinimumHeight(110)
+        items = {"key": key, "click": click, "wheel": wheel, "pause": pause}
+
+        def refresh():
+            for code, widget in items.items():
+                widget.setVisible(kind.currentData() == code)
+
+        def add():
+            if steps.count() >= 64:
+                return
+            action = kind.currentData()
+            widget = items[action]
+            label_text = widget.text() if widget is pause else widget.currentText()
+            value = widget.value() if widget is pause else widget.currentData()
+            steps.addItem(kind.currentText() + "   ·   " + label_text)
+            steps.item(steps.count()-1).setData(Qt.UserRole, [action, value])
+            steps.setCurrentRow(steps.count()-1)
+
+        def move(delta):
+            index = steps.currentRow()
+            if index >= 0 and 0 <= index + delta < steps.count():
+                steps.insertItem(index + delta, steps.takeItem(index))
+                steps.setCurrentRow(index + delta)
+
+        def save():
+            sequence = [steps.item(i).data(Qt.UserRole) for i in range(steps.count())]
+            title = name.text().strip()
+            if not title or not sequence:
+                self.status.setText("Укажите название и добавьте шаги.")
+                return
+            self.memory_action(f"Записать новый макрос «{title}» в память мыши?",
+                               lambda: mouse_macros.create(self.path, self.snapshot, title, sequence))
+
+        kind.currentIndexChanged.connect(refresh)
+        refresh()
+        row(box, kind, *items.values(), None, button("Добавить шаг", add))
+        box.addWidget(steps)
+        row(box, button("↑", lambda: move(-1)), button("↓", lambda: move(1)),
+            button("Убрать шаг", lambda: steps.takeItem(steps.currentRow())),
+            None, button("Записать макрос", save))
+
+    def memory_action(self, question, operation):
+        if self.changes():
+            self.status.setText("Сначала примените или отмените правки в других разделах.")
+        elif yes(self, question):
+            self.start(operation)
