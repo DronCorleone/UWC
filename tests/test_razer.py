@@ -54,3 +54,20 @@ class DockTests(unittest.TestCase):
             dict(path=b"a", interface_number=0), dict(path=b"a", interface_number=0),
             dict(path=b"b", interface_number=2)]):
             self.assertEqual(r.paths(), [b"a"])
+
+    def test_explicit_dpi_ram_only_and_verify(self):
+        with patch.object(r, "_open") as handle:
+            device = handle.return_value.__enter__.return_value
+            device.send_feature_report.return_value = 91
+            answer = bytearray(reply(r.DPI, []))
+            answer[7] = 5
+            answer[88] = r.checksum(answer)
+            device.get_feature_report.side_effect = [
+                reply(r.LEVEL, [0, 100]), reply(r.DPI, [0, 9, 96, 9, 96]),
+                bytes(answer), reply(r.DPI, [0, 3, 32, 3, 32])]
+            r.set_dpi(b"test", 800)
+            report = device.send_feature_report.call_args_list[2].args[0]
+            self.assertEqual(report[6:16], bytes.fromhex("07 04 05 00 03 20 03 20 00 00"))
+            self.assertEqual(report[89], r.checksum(report[1:]))
+            with self.assertRaises(ValueError):
+                r.set_dpi(b"test", 0)
