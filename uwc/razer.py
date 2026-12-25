@@ -27,6 +27,7 @@ class Mouse:
     battery: int
     charging: bool | None
     dpi: tuple[int, int] | None
+    product: int | None = None
 
 
 def checksum(packet):
@@ -116,8 +117,15 @@ def _open(path):
 
 
 def read(path):
+    from .basilisk import paired
     with _open(path) as device:
-        return read_mouse(device)
+        mouse = read_mouse(device)
+        try:
+            products = paired(device)
+        except OSError:
+            return mouse
+        return Mouse(mouse.battery, mouse.charging, mouse.dpi,
+                     products[0] if len(products) == 1 else None)
 
 
 def set_dpi(path, value):

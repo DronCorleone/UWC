@@ -4,7 +4,7 @@ import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-from . import blackshark, keychron, razer, receivers as rx, system
+from . import basilisk, blackshark, keychron, razer, receivers as rx, system
 from .model import Device
 from .steam import controllers
 
@@ -21,6 +21,9 @@ def mice():
         try:
             mouse = razer.read(path)
             item.battery, item.charging, item.dpi = mouse.battery, mouse.charging, mouse.dpi
+            if mouse.product == basilisk.PID:
+                item.name = basilisk.NAME
+                item.mouse = path
             if mouse.dpi:
                 item.mouse = path
         except razer.NoReply:
