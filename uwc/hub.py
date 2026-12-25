@@ -2,8 +2,9 @@
 
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
-from . import blackshark, razer, receivers as rx, system
+from . import blackshark, keychron, razer, receivers as rx, system
 from .model import Device
 from .steam import controllers
 
@@ -43,8 +44,10 @@ def keyboards():
         if not slots:
             yield item
         for model, online in slots:
-            yield Device("Клавиатура Keychron", "keyboard", "Keychron Link",
-                         "online" if online else "offline", note=model.upper())
+            name = "Keychron V6 Max" if model == keychron.V6_MAX else "Клавиатура Keychron"
+            yield Device(name, "keyboard", "Keychron Link", "online" if online else "offline",
+                         v6_max=model == keychron.V6_MAX,
+                         note="" if model == keychron.V6_MAX else model.upper())
 
 
 def audio(outputs):
@@ -89,11 +92,16 @@ def scan():
     except (OSError, ValueError, subprocess.SubprocessError):
         outputs = {}
         warnings.append("Управление звуком недоступно (pactl)")
-    for name, provider in [("Mouse Dock Pro", mice), ("Keychron", keyboards),
-                           ("Аудио", lambda: audio(outputs)), ("Steam", controllers)]:
-        try:
-            devices.extend(provider())
-        except OSError:
-            warnings.append(f"{name} · ошибка доступа к HID")
+    # Listen for periodic Puck reports while the other receivers are queried.
+    providers = [("Mouse Dock Pro", mice), ("Keychron", keyboards),
+                 ("Аудио", lambda: audio(outputs)), ("Steam", controllers)]
+    with ThreadPoolExecutor(max_workers=len(providers)) as pool:
+        pending = [(name, pool.submit(list, provider())) for name, provider in providers]
+        for name, task in pending:
+            try:
+                devices.extend(task.result())
+            except OSError:
+                warnings.append(f"{name} · ошибка доступа к HID")
     system.desktop(devices, warnings)
+    keychron.reconcile(devices)
     return devices, warnings

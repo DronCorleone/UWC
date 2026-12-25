@@ -66,3 +66,20 @@ class DesktopTests(unittest.TestCase):
             for level in [20, 19, 18, None, 17, 25, 16]:
                 self.window.check_levels([Device("Mouse", "mouse", "USB", "online", level)])
             self.assertEqual(notify.call_count, 2)
+
+    def test_record_and_clear_fn_b(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, XDG_STATE_HOME=state):
+            board = Device("Keychron V6 Max", "keyboard", "Keychron Link", "online",
+                           manual_allowed=True, v6_max=True)
+            self.update([board])
+            def click(text):
+                next(b for b in self.window.findChildren(gui.QPushButton)
+                     if b.isVisible() and b.text() == text).click()
+                self.app.processEvents()
+            click("8")
+            self.assertEqual(board.manual.level, "71–80%")
+            self.assertIn("71–80% · Fn+B", self.window.tray.toolTip())
+            click("Сбросить")
+            self.assertIsNone(board.manual)
+            self.assertIsNone(gui.keychron.load())

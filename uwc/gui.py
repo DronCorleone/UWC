@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QScrollArea, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from . import hub, razer, system
+from . import hub, keychron, razer, system
 from .art import Artwork, icon
 from .model import STATES
 
@@ -78,6 +78,8 @@ def clear(box):
 
 
 def level_text(device):
+    if device.manual:
+        return f"{device.manual.level} · Fn+B"
     if device.battery is None:
         return ""
     return ("⚡ " if device.charging else "") + f"{device.battery}%"
@@ -252,8 +254,7 @@ class Window(QWidget):
             self.stamp.setText(time.strftime("Обновлено в %H:%M:%S"))
         self.warning.setText("  ·  ".join(warnings))
         self.warning.setVisible(bool(warnings))
-        self.tray.setToolTip("\n".join(
-            f"{d.name}   {level_text(d) or STATES[d.state]}" for d in devices) or "UWC")
+        self.update_tooltip(devices)
         self.check_levels(devices)
         if devices != self.devices or not devices:
             if self.devices:
@@ -266,6 +267,10 @@ class Window(QWidget):
             self.select(self.selected)
         if error:
             QMessageBox.warning(self, "UWC", error)
+
+    def update_tooltip(self, devices):
+        self.tray.setToolTip("\n".join(
+            f"{d.name}   {level_text(d) or STATES[d.state]}" for d in devices) or "UWC")
 
     def show_threshold(self):
         self.threshold = self.settings.value("threshold", 20, type=int)
@@ -318,6 +323,8 @@ class Window(QWidget):
         self.detail.addWidget(Artwork(d.kind), 1)
         if d.battery is not None:
             self.battery_card(d)
+        elif d.manual_allowed:
+            self.manual_card(d)
         if d.dpi:
             x, y = d.dpi
             value = str(x) if x == y else f"{x} × {y}"
@@ -332,13 +339,13 @@ class Window(QWidget):
             enable = d.state != "online"
             self.action_card("Bluetooth", STATES[d.state], "Подключить" if enable else "Отключить",
                              lambda: self.submit(lambda: system.connect(d.bluez, enable)))
-        if d.battery is None:
+        if d.battery is None and not d.manual_allowed:
             note = d.note or ("Статус устройства за приёмником неизвестен"
                               if d.state == "receiver" else "Уровень заряда недоступен")
             if "case" in d.parts:
                 note = f"Последний заряд кейса · {d.parts['case']}%"
-            if d.source == "Keychron Link":
-                note = f"Устройство {note}   ·   Заряд недоступен"
+            if d.source == "Keychron Link" and d.state == "offline":
+                note = "Для проверки заряда разбудите клавиатуру"
             message = label(note)
             message.setWordWrap(True)
             self.detail.addWidget(message)
@@ -367,6 +374,49 @@ class Window(QWidget):
             info = label(d.note + ("   ·   *Последние данные" if "case" in d.parts else ""))
             info.setWordWrap(True)
             box.addWidget(info)
+
+    def manual_card(self, device):
+        box = self.card()
+        line = layout(None, True)
+        line.addWidget(label("Заряд по Fn+B", 16, "#ecf4f9", 600))
+        line.addStretch()
+        if device.manual:
+            line.addWidget(label(device.manual.level, 20, GREEN, 700))
+        box.addLayout(line)
+        hint = label("Нажмите Fn+B без кабеля и выберите число подсвеченных клавиш после анимации.", 13)
+        hint.setWordWrap(True)
+        box.addWidget(hint)
+        steps = layout(None, True, spacing=5)
+        for count in range(1, 11):
+            step = button(str(count), lambda _, n=count: self.record_keys(n))
+            step.setAccessibleName(f"Подсвечено клавиш · {count}")
+            step.setMinimumWidth(28)
+            style = "padding: 7px 0;"
+            if device.manual and count <= device.manual.keys:
+                style += "background: #265148; color: #82f6c8; border-color: #3a7363;"
+            step.setStyleSheet("QPushButton {" + style + "} QPushButton:hover {background: #38796b;}")
+            steps.addWidget(step, 1)
+        box.addLayout(steps)
+        if device.manual:
+            foot = layout(None, True)
+            foot.addWidget(label("Вручную · " + device.manual.stamp, 12))
+            foot.addStretch()
+            clear_value = button("Сбросить", lambda: self.record_keys(None))
+            clear_value.setStyleSheet("padding: 3px 8px; font-size: 12px;")
+            foot.addWidget(clear_value)
+            box.addLayout(foot)
+        elif device.source == "Keychron Link":
+            box.addWidget(label("Автоматическое чтение доступно по Bluetooth.", 12))
+
+    def record_keys(self, count):
+        try:
+            keychron.save(count)
+        except OSError:
+            QMessageBox.warning(self, "UWC", "Не удалось сохранить показание Fn+B")
+            return
+        self.devices[self.selected].manual = keychron.load()
+        self.select(self.selected)
+        self.update_tooltip(self.devices)
 
     def action_card(self, title, value, text, callback, other=None):
         box = self.card()

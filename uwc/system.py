@@ -3,6 +3,7 @@
 import json
 import subprocess
 
+from . import keychron
 from .model import Device
 
 
@@ -28,9 +29,15 @@ def bluetooth_devices(connection):
         name = info.get("Alias") or info.get("Name")
         if not name or name.replace("-", ":") == info.get("Address"):
             name = "Bluetooth"
-        yield Device(str(name), kind, "Bluetooth", "online" if online else "offline",
+        v6 = keychron.is_v6(info.get("Name", "")) or keychron.is_v6(name)
+        if percentage is not None and not 0 <= percentage <= 100:
+            percentage = None
+        if v6 and online and percentage is None:
+            percentage = keychron.bluetooth_level(connection, objects, path)
+        yield Device(str(name), "keyboard" if v6 else kind, "Bluetooth",
+                     "online" if online else "offline",
                      int(percentage) if online and percentage is not None else None,
-                     bluez=str(path))
+                     bluez=str(path), v6_max=v6)
 
 
 def connect(path, enable):
