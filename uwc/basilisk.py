@@ -207,3 +207,157 @@ def inspect(path):
         except (SettingsError, OSError):
             macros = None
         return Snapshot(profile, slots, version, values, macros)
+
+
+def block(*values):
+    return bytes(values).ljust(7, b"\0").hex()
+
+
+ACTIONS = {
+    "Щелчок слева": block(1, 1, 1), "Щелчок справа": block(1, 1, 2),
+    "Средняя кнопка": block(1, 1, 3), "Назад": block(1, 1, 4), "Вперёд": block(1, 1, 5),
+    "Двойной щелчок": block(11, 1, 1), "Прокрутка вверх": block(1, 1, 9),
+    "Прокрутка вниз": block(1, 1, 10), "Прокрутка влево": block(14, 1, 104, 0, 20),
+    "Прокрутка вправо": block(14, 1, 105, 0, 20), "Режим колеса": block(18, 1, 1),
+    "DPI по кругу": block(6, 1, 6), "DPI выше": block(6, 1, 1), "DPI ниже": block(6, 1, 2),
+    **{f"Ступень DPI {i}": block(6, 2, 3, i) for i in range(1, 6)},
+    "Смена профиля": block(7, 1, 4), "Предыдущий профиль": block(7, 1, 2),
+    "Звук вкл/выкл": block(10, 2, 0, 226), "Громче": block(10, 2, 0, 233),
+    "Тише": block(10, 2, 0, 234), "Воспроизвести / пауза": block(10, 2, 0, 205),
+    "Следующий трек": block(10, 2, 0, 181), "Предыдущий трек": block(10, 2, 0, 182),
+    "Отключить": block(0),
+}
+
+
+def valid_button(value, macros):
+    if value in ACTIONS.values():
+        return True
+    b = bytes.fromhex(value)
+    if len(b) != 7:
+        return False
+    if b[:2] == b"\x02\x02":
+        return 4 <= b[3] <= 115 and not any(b[4:])
+    if b[:3] == b"\x06\x05\x05":
+        return bool(_xy(*struct.unpack(">HH", b[3:])))
+    if b[:2] == b"\x03\x03":
+        return int.from_bytes(b[2:4], "big") in (macros or ()) and b[4] > 0 and not any(b[5:])
+    if b[:2] == b"\x0e\x03":
+        return 1 <= b[2] <= 5 and 20 <= int.from_bytes(b[3:5], "big") <= 1000 and not any(b[5:])
+    return False
+
+
+def effect_valid(data):
+    if len(data) < 4:
+        return False
+    effect, variant, speed, count = data[:4]
+    if len(data) != 4 + 3 * count:
+        return False
+    if effect in (0, 3):
+        return variant == speed == count == 0
+    if effect == 1:
+        return variant == speed == 0 and count == 1
+    if effect == 2:
+        return variant == count <= 2 and speed == 0
+    if effect == 4:
+        return variant in (1, 2) and speed == 40 and count == 0
+    return effect == 5 and variant == 0 and speed in (1, 2, 3, 4) and count == 1
+
+
+def commands(snapshot, name, value):
+    """Compile a setting to a bounded list of (class, command, args, route)."""
+    profile = snapshot.profile
+    _check(name in snapshot.values, "Параметр недоступен")
+    if name == "dpi":
+        return [(4, 5, b"\0" + _xy(*value) + bytes(2), MOUSE)]
+    if name == "stages":
+        return [(4, 6, stage_table(profile, *value), MOUSE)]
+    if name == "rate":
+        _check(value in RATES)
+        return [(0, 0x40, bytes([p, 8000 // value]), MOUSE) for p in (0, 1)]
+    if name == "idle":
+        _check(60 <= value <= 900)
+        return [(7, 3, value.to_bytes(2, "big"), MOUSE)]
+    if name == "threshold":
+        _check(12 <= value <= 255)
+        return [(7, 1, bytes([value]), MOUSE)]
+    if name in WHEEL:
+        _check(value in (0, 1))
+        return [(2, WHEEL[name], bytes([profile, value]), MOUSE)]
+    if name == "tracking":
+        if len(value) == 1:
+            _check(1 <= value[0] <= 3)
+            return [(11, 3, b"\0\4\0", MOUSE), (11, 11, bytes([0, 4, 1, value[0]-1]), MOUSE)]
+        lift, land = value
+        _check(1 <= land < lift <= 26, "Уровень посадки должен быть ниже отрыва")
+        return [(11, 3, b"\0\4\1", MOUSE), (11, 11, b"\0\4\4\0", MOUSE),
+                (11, 5, bytes([0, 4, lift-1, land-1]) + bytes(7), MOUSE)]
+    kind, index = name.split("/")
+    index = int(index)
+    if kind in ("button", "shift"):
+        _check(index in BUTTONS and valid_button(value, snapshot.macros), "Назначение недоступно")
+        header = bytes([profile, index, int(kind == "shift")])
+        return [(2, 12, header + bytes.fromhex(value), MOUSE)]
+    _check(index in ZONES and kind in ("effect", "brightness"))
+    target = DOCK if index == 15 else MOUSE
+    prefix = bytes([1 if target == DOCK else profile, index])
+    if kind == "brightness":
+        _check(0 <= value <= 255)
+        return [(15, 4, prefix + bytes([value]), target)]
+    data = bytes.fromhex(value)
+    _check(effect_valid(data), "Неизвестный эффект")
+    return [(15, 2, prefix + data, target)]
+
+
+def _write(dev, snapshot, name, value, reports):
+    for report in reports:
+        _set(dev, *report)
+    for delay in (0.03, 0.1, 0.2):
+        time.sleep(delay)
+        if _setting(dev, snapshot.profile, name) == value:
+            return
+    raise SettingsError(f"Мышь не подтвердила параметр «{name}»")
+
+
+def apply(path, snapshot, changes):
+    """Preflight every change. Stop on conflicts and verify rollback on failure."""
+    original = snapshot.values
+    proposed = original | changes
+    clicks = {k for k, v in proposed.items() if k.startswith("button/") and v == block(1, 1, 1)}
+    if any(k.startswith("button/") for k in changes):
+        _check(clicks, "Сохраните левый щелчок хотя бы на одной кнопке")
+    names = [name for name, value in changes.items() if original.get(name) != value]
+    if not names:
+        return
+    # Install a replacement primary click before moving the original. DPI last:
+    # selecting a stage can also change the live sensitivity.
+    names.sort(key=lambda k: 0 if k in clicks else 3 if k == "dpi" else 2 if k == "rate" else 1)
+    plan = {key: commands(snapshot, key, proposed[key]) for key in names}
+    undo = {key: commands(snapshot, key, original[key]) for key in names}
+    if "stages" in plan and "dpi" in original:
+        undo["dpi"] = commands(snapshot, "dpi", original["dpi"])
+    with razer._open(path) as dev:
+        _check(identify(dev) == snapshot.profile, "Изменился профиль. Обновите данные")
+        for key in undo:
+            _check(_setting(dev, snapshot.profile, key) == original[key],
+                   f"Параметр «{key}» уже изменился. Обновите данные")
+        attempted = []
+        try:
+            for key in names:
+                attempted.append(key)
+                _write(dev, snapshot, key, proposed[key], plan[key])
+        except (OSError, SettingsError) as error:
+            failed = []
+            rollback = list(reversed(attempted))
+            if "stages" in rollback and "dpi" in undo:
+                rollback = [k for k in rollback if k != "dpi"] + ["dpi"]
+            for key in rollback:
+                try:
+                    _check(identify(dev) == snapshot.profile)
+                    if _setting(dev, snapshot.profile, key) != original[key]:
+                        _write(dev, snapshot, key, original[key], undo[key])
+                except (OSError, SettingsError):
+                    failed.append(key)
+            if failed:
+                raise SettingsError("Проверьте настройки вручную. Не подтверждён возврат " +
+                                    ", ".join(failed)) from error
+            raise SettingsError(f"Не удалось применить «{attempted[-1]}». Исходные значения проверены.") from error
