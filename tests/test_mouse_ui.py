@@ -54,6 +54,7 @@ class MouseTests(unittest.TestCase):
 
     def test_binding_round_trip(self):
         for value in [*b.ACTIONS.values(), "06010501900190", b.block(2, 2, 3, 5),
+                      b.block(2, 2, 1, 0), b.block(13, 4, 2, 89, 0, 60),
                       b.block(14, 3, 2, 0, 50), b.block(3, 3, 0, 1, 2),
                       *(b.block(i, 2, 0, 1) for i in (4, 5, 15))]:
             with self.subTest(value=value):
@@ -102,3 +103,12 @@ class MouseTests(unittest.TestCase):
         self.assertEqual(self.editor.changes()["dpi"], [1800, 1800])
         self.editor.pick_stage(2)
         self.assertNotIn("dpi", self.editor.changes())
+
+    def test_macro_draft_survives_reload(self):
+        tab = self.editor.tabs.widget(5)
+        buttons = {w.text(): w for w in tab.findChildren(ui.QPushButton)}
+        self.editor.macro_name.setText("Work")
+        buttons["Добавить шаг"].click()
+        self.editor.reset()
+        self.assertEqual(self.editor.macro_name.text(), "Work")
+        self.assertEqual(self.editor.macro_steps.count(), 1)

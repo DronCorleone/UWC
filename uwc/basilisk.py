@@ -223,7 +223,8 @@ ACTIONS = {
     "Прокрутка вправо": block(14, 1, 105, 0, 20), "Режим колеса": block(18, 1, 1),
     "DPI по кругу": block(6, 1, 6), "DPI выше": block(6, 1, 1), "DPI ниже": block(6, 1, 2),
     **{f"Ступень DPI {i}": block(6, 2, 3, i) for i in range(1, 6)},
-    "Смена профиля": block(7, 1, 4), "Предыдущий профиль": block(7, 1, 2),
+    "Смена профиля": block(7, 1, 4), "Профили в обратном порядке": block(7, 1, 5),
+    "Следующий профиль": block(7, 1, 1), "Предыдущий профиль": block(7, 1, 2),
     "Звук вкл/выкл": block(10, 2, 0, 226), "Громче": block(10, 2, 0, 233),
     "Тише": block(10, 2, 0, 234), "Воспроизвести / пауза": block(10, 2, 0, 205),
     "Следующий трек": block(10, 2, 0, 181), "Предыдущий трек": block(10, 2, 0, 182),
@@ -241,9 +242,11 @@ def valid_button(value, macros):
     if len(b) != 7:
         return False
     if b[:2] == b"\x02\x02":
-        return 4 <= b[3] <= 115 and not any(b[4:])
+        return (4 <= b[3] <= 115 or (b[3] == 0 and b[2] != 0)) and not any(b[4:])
+    if b[:2] == bytes([13, 4]):
+        return 4 <= b[3] <= 115 and 20 <= int.from_bytes(b[4:6], "big") <= 1000 and not b[6]
     if b[:3] in (b"\x06\x05\x05", b"\x06\x01\x05"):
-        return bool(_xy(*struct.unpack(">HH", b[3:])))
+        return all(100 <= v <= 30000 for v in struct.unpack(">HH", b[3:]))
     if b[0] in MACRO_MODES and b[0] != 3:
         return b[1] == 2 and int.from_bytes(b[2:4], "big") in (macros or ()) and not any(b[4:])
     if b[:2] == b"\x03\x03":

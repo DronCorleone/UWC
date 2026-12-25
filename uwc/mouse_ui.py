@@ -110,7 +110,9 @@ KEYS = {**{chr(65+i): 4+i for i in range(26)}, **{str((i+1) % 10): 30+i for i in
         **{f"F{i+13}": 104+i for i in range(12)},
         **{v: 70+i for i, v in enumerate(("Print Screen", "Scroll Lock", "Pause", "Insert",
                                          "Home", "Page Up", "Delete", "End", "Page Down",
-                                         "Вправо", "Влево", "Вниз", "Вверх"))}}
+                                         "Вправо", "Влево", "Вниз", "Вверх"))},
+        **{f"Num {s}": 83+i for i, s in enumerate(("Lock", "/", "*", "-", "+", "Enter", *"1234567890."))},
+        "ISO Backslash": 100, "Меню": 101, "Power": 102, "Num =": 103}
 MODIFIERS = ("Ctrl", "Shift", "Alt", "Super", "R Ctrl", "R Shift", "AltGr", "R Super")
 
 
@@ -123,10 +125,13 @@ def describe(value):
         if action == value:
             return text
     data = bytes.fromhex(value)
-    if data[:2] == b"\x02\x02":
+    if data[0] in (2, 13):
         mods = [m for i, m in enumerate(MODIFIERS) if (1 << i) & data[2]]
         key = next((name for name, usage in KEYS.items() if usage == data[3]), "?")
-        return " + ".join(mods + [key])
+        shortcut = " + ".join(mods + ([key] if data[3] else []))
+        if data[0] == 13:
+            return f"{shortcut} · каждые {int.from_bytes(data[4:6], 'big')} мс"
+        return shortcut
     if data[:3] in (b"\x06\x05\x05", b"\x06\x01\x05"):
         return "Удержание · %d × %d DPI" % struct.unpack(">HH", data[3:])
     if data[:2] == b"\x0e\x03":
@@ -149,7 +154,7 @@ class BindingDialog(QDialog):
                                "Повтор щелчка": "repeat"}
         if macros:
             options["Макрос из памяти мыши"] = "macro"
-        kind = {2: "key", 6: "clutch", 14: "repeat", **dict.fromkeys(b.MACRO_MODES, "macro")}.get(data[0])
+        kind = {2: "key", 13: "key", 6: "clutch", 14: "repeat", **dict.fromkeys(b.MACRO_MODES, "macro")}.get(data[0])
         if value in b.ACTIONS.values():
             kind = value
         self.clutch_length = data[1] if kind == "clutch" else 5
@@ -162,7 +167,7 @@ class BindingDialog(QDialog):
             form = layout(widget)
             box.addWidget(widget)
             if part == "key":
-                self.key = combo(KEYS, data[3] if kind == part and data[3] in KEYS.values() else 4)
+                self.key = combo(KEYS | {"Только модификаторы": 0}, data[3] if kind == part else 4)
                 row(form, label("Клавиша"), None, self.key)
                 self.mods = []
                 grid = QGridLayout()
@@ -172,6 +177,13 @@ class BindingDialog(QDialog):
                     item.setChecked(kind == part and bool(data[2] & (1 << i)))
                     self.mods.append(item)
                     grid.addWidget(item, i // 4, i % 4)
+                self.turbo = QCheckBox("Повторять при удержании")
+                self.turbo.setChecked(data[0] == 13)
+                interval = int.from_bytes(data[4:6], "big") if data[0] == 13 else 100
+                self.interval = spin(20, 1000, interval, 10, " мс")
+                self.interval.setEnabled(self.turbo.isChecked())
+                self.turbo.toggled.connect(self.interval.setEnabled)
+                row(form, self.turbo, None, self.interval)
             elif part == "clutch":
                 x, y = struct.unpack(">HH", data[3:]) if kind == part else (400, 400)
                 self.x, self.y = spin(100, 30000, x, 50), spin(100, 30000, y, 50)
@@ -197,10 +209,19 @@ class BindingDialog(QDialog):
         for name, part in self.parts.items():
             part.setVisible(self.action.currentData() == name)
 
+    def accept(self):
+        if self.action.currentData() == "key" and not self.key.currentData():
+            if self.turbo.isChecked() or not any(m.isChecked() for m in self.mods):
+                QMessageBox.warning(self, b.NAME, "Выберите клавишу или укажите модификаторы без повтора.")
+                return
+        super().accept()
+
     def value(self):
         kind = self.action.currentData()
         if kind == "key":
             mods = sum(1 << i for i, m in enumerate(self.mods) if m.isChecked())
+            if self.turbo.isChecked():
+                return b.block(13, 4, mods, self.key.currentData(), *self.interval.value().to_bytes(2, "big"))
             return b.block(2, 2, mods, self.key.currentData())
         if kind == "clutch":
             return b.block(6, self.clutch_length, 5, *struct.pack(">HH", self.x.value(), self.y.value()))
@@ -223,6 +244,8 @@ class MouseDialog(QDialog):
         self.snapshot = None
         self.draft = {}
         self.task = None
+        self.macro_steps = None
+        self.macro_name = None
         self.setWindowTitle("UWC · " + b.NAME)
         self.setStyleSheet(STYLE)
         self.resize(850, min(806, self.screen().availableGeometry().height() - 70))
@@ -258,7 +281,8 @@ class MouseDialog(QDialog):
     def reject(self):
         if self.task:
             return
-        if not self.changes() or yes(self, "Закрыть без применения изменений?"):
+        pending = self.changes() or (self.macro_steps and self.macro_steps.count())
+        if not pending or yes(self, "Закрыть без применения изменений?"):
             super().reject()
 
     def refresh(self):
@@ -282,6 +306,9 @@ class MouseDialog(QDialog):
         if task.error:
             self.status.setText(task.error + "   Нажмите «Обновить».")
             return
+        if getattr(task, "clear_macro", False):
+            self.macro_steps.clear()
+            self.macro_name.clear()
         self.snapshot = task.result
         self.subtitle.setText(f"Прошивка {self.snapshot.firmware}   /   Профиль {self.snapshot.profile}")
         self.tabs.setEnabled(True)
@@ -463,7 +490,9 @@ class MouseDialog(QDialog):
             row(box, label("Включать энергосбережение при"), None, percent)
 
     def bindings(self, box):
-        heading(box, "Назначения", "Нажмите действие справа. Сохраните хотя бы одну кнопку с левым щелчком.")
+        heading(box, "Назначения", "Нажмите действие справа. Сохраните левый щелчок на основной, боковой или DPI-кнопке.")
+        if not any(k.startswith("shift/") for k in self.draft):
+            box.addWidget(label("HyperShift недоступен. Мышь не подтвердила отдельный слой.", 12))
         for layer in ("button", "shift"):
             if layer == "shift" and any(k.startswith("shift/") for k in self.draft):
                 heading(box, "HyperShift")
@@ -665,6 +694,7 @@ class MouseDialog(QDialog):
         from . import mouse_macros
 
         if self.snapshot.macros is None:
+            self.macro_steps = self.macro_name = None
             heading(box, "Нет ответа от памяти макросов")
             return
         heading(box, "Память мыши", "Экспериментально. Новый макрос записывается в свободный слот. Назначьте его кнопке после записи.")
@@ -701,6 +731,11 @@ class MouseDialog(QDialog):
         steps = QListWidget()
         steps.setStyleSheet("background: #131a22; border-radius: 7px; padding: 6px;")
         steps.setMinimumHeight(110)
+        if self.macro_steps is not None:
+            name.setText(self.macro_name.text())
+            while self.macro_steps.count():
+                steps.addItem(self.macro_steps.takeItem(0))
+        self.macro_steps, self.macro_name = steps, name
         items = {"key": key, "click": click, "wheel": wheel, "pause": pause}
 
         def refresh():
@@ -730,8 +765,9 @@ class MouseDialog(QDialog):
             if not title or not sequence:
                 self.status.setText("Укажите название и добавьте шаги.")
                 return
-            self.memory_action(f"Записать новый макрос «{title}» в память мыши?",
-                               lambda: mouse_macros.create(self.path, self.snapshot, title, sequence))
+            if self.memory_action(f"Записать новый макрос «{title}» в память мыши?",
+                                  lambda: mouse_macros.create(self.path, self.snapshot, title, sequence)):
+                self.task.clear_macro = True
 
         kind.currentIndexChanged.connect(refresh)
         refresh()
@@ -746,3 +782,4 @@ class MouseDialog(QDialog):
             self.status.setText("Сначала примените или отмените правки в других разделах.")
         elif yes(self, question):
             self.start(operation)
+            return self.task is not None
