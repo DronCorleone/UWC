@@ -237,7 +237,7 @@ def valid_button(value, macros):
         return False
     if b[:2] == b"\x02\x02":
         return 4 <= b[3] <= 115 and not any(b[4:])
-    if b[:3] == b"\x06\x05\x05":
+    if b[:3] in (b"\x06\x05\x05", b"\x06\x01\x05"):
         return bool(_xy(*struct.unpack(">HH", b[3:])))
     if b[:2] == b"\x03\x03":
         return int.from_bytes(b[2:4], "big") in (macros or ()) and b[4] > 0 and not any(b[5:])

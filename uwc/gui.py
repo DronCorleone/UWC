@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QScrollArea, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from . import hub, keychron, razer, system
+from . import basilisk, hub, keychron, razer, system
 from .art import Artwork, icon
 from .model import STATES
 
@@ -328,8 +328,14 @@ class Window(QWidget):
         if d.dpi:
             x, y = d.dpi
             value = str(x) if x == y else f"{x} × {y}"
-            self.action_card("Чувствительность", f"{value} DPI", "Изменить",
-                             lambda: self.change_dpi(d))
+            if d.mouse and d.name == basilisk.NAME:
+                self.action_card("Чувствительность", f"{value} DPI", "Настройки мыши",
+                                 lambda: self.mouse_settings(d))
+            else:
+                self.action_card("Чувствительность", f"{value} DPI", "Изменить",
+                                 lambda: self.change_dpi(d))
+        elif d.mouse and d.name == basilisk.NAME:
+            self.detail.addWidget(button("Настройки мыши", lambda: self.mouse_settings(d)))
         if d.sink is not None:
             self.action_card("Звук", "Выключен" if d.muted else f"{d.volume}%",
                              "Громкость", lambda: self.change_volume(d),
@@ -429,6 +435,13 @@ class Window(QWidget):
             line.addWidget(button(*other))
         line.addWidget(button(text, callback))
         box.addLayout(line)
+
+    def mouse_settings(self, device):
+        from .mouse_ui import MouseDialog
+        editor = MouseDialog(self, device.mouse)
+        editor.exec()
+        editor.deleteLater()
+        self.refresh()
 
     def change_dpi(self, d):
         value, ok = QInputDialog.getInt(self, "Чувствительность", "DPI по обеим осям",
