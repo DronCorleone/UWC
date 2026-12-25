@@ -1,0 +1,424 @@
+"""Qt desktop window and tray. No hardware I/O on the UI thread."""
+
+import sys
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QSettings, QStandardPaths, QThread, QTimer, Qt, Signal, Slot
+from PySide6.QtGui import QIcon
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import (
+    QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox,
+    QProgressBar, QPushButton, QScrollArea, QSystemTrayIcon, QVBoxLayout, QWidget,
+)
+
+from . import hub, razer, system
+from .art import Artwork, icon
+from .model import STATES
+
+LOGO = str(Path(__file__).with_name("uwc.svg"))
+GREEN = "#69efbd"
+DIM = "#9caebd"
+STYLE = """
+QWidget { color: #eef4f7; font: 14px "Noto Sans"; }
+QWidget#main, QDialog, QMessageBox { background: #12171e; }
+QFrame#rail, QScrollArea, QScrollArea QWidget { background: #191f28; border: 0; }
+QLabel { background: transparent; }
+QFrame#card { background: #1c232d; border: 1px solid #2a3440; border-radius: 15px; }
+QLineEdit { background: #262f3a; color: #eef4f7; }
+QPushButton, QSpinBox { background: #262f3a; border: 1px solid #36414c;
+    padding: 8px 13px; border-radius: 9px; font-weight: 600; }
+QPushButton:hover { background: #35434e; }
+QPushButton:pressed { background: #3a4e5e; }
+QPushButton:disabled { color: #84949f; }
+QPushButton#row { text-align: left; padding: 0; border: 1px solid transparent;
+    border-radius: 12px; background: transparent; }
+QPushButton#row:hover { background: #232c37; }
+QPushButton#row:checked { background: #213b39; border: 1px solid #356156; }
+QPushButton#row QWidget { background: transparent; }
+QProgressBar { background: #36434e; border: 0; border-radius: 4px; }
+QProgressBar::chunk { background: #69efbd; border-radius: 4px; }
+QMenu { background: #212933; padding: 6px; border: 1px solid #3c4651; }
+QMenu::item { padding: 7px 20px; }
+QMenu::item:selected { background: #33434e; }
+QToolTip { color: #eef4f7; background:#242c36; }
+"""
+
+
+def label(text, size=14, color=DIM, weight=400):
+    widget = QLabel(text)
+    widget.setTextFormat(Qt.PlainText)
+    widget.setStyleSheet(f"font-size: {size}px; color: {color}; font-weight: {weight};"
+                          "background: transparent;")
+    return widget
+
+
+def button(text, callback):
+    widget = QPushButton(text)
+    widget.setCursor(Qt.PointingHandCursor)
+    widget.clicked.connect(callback)
+    return widget
+
+
+def layout(parent, horizontal=False, padding=0, spacing=8):
+    result = QHBoxLayout(parent) if horizontal else QVBoxLayout(parent)
+    result.setContentsMargins(padding, padding, padding, padding)
+    result.setSpacing(spacing)
+    return result
+
+
+def clear(box):
+    while box.count():
+        item = box.takeAt(0)
+        if item.widget():
+            item.widget().hide()
+            item.widget().deleteLater()
+        elif item.layout():
+            clear(item.layout())
+
+
+def level_text(device):
+    if device.battery is None:
+        return ""
+    return ("⚡ " if device.charging else "") + f"{device.battery}%"
+
+
+def device_row(device, selected, callback):
+    row = button("", callback)
+    row.setObjectName("row")
+    row.setCheckable(True)
+    row.setChecked(selected)
+    row.setAccessibleName(f"{device.name} {STATES[device.state]} {level_text(device)}")
+    row.setFixedHeight(75)
+    line = layout(row, True, 12, 12)
+    symbol = QLabel()
+    symbol.setPixmap(icon(device.kind, GREEN if selected else DIM))
+    line.addWidget(symbol)
+    info = layout(None, spacing=3)
+    name = label("", 14, "#f0f5f9", 600)
+    name.setText(name.fontMetrics().elidedText(device.name, Qt.ElideRight, 203))
+    info.addWidget(name)
+    status = layout(None, True)
+    status.addWidget(label(STATES[device.state], 12, GREEN if device.state == "online" else DIM))
+    status.addStretch()
+    status.addWidget(label(level_text(device), 12, "#dce8ee", 600))
+    info.addLayout(status)
+    line.addLayout(info, 1)
+    for child in row.findChildren(QLabel):
+        child.setAttribute(Qt.WA_TransparentForMouseEvents)
+    return row
+
+
+class Worker(QObject):
+    finished = Signal(object, object, str)
+
+    @Slot(object)
+    def inspect(self, action):
+        error = ""
+        if action:
+            try:
+                action()
+            except Exception:
+                error = "Устройство не подтвердило изменение. Проверьте текущее состояние."
+        try:
+            devices, warnings = hub.scan()
+        except Exception as exc:
+            devices, warnings = [], [f"Ошибка опроса ({type(exc).__name__})"]
+        self.finished.emit(devices, warnings, error)
+
+
+class Window(QWidget):
+    inspect = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("UWC — Беспроводные устройства")
+        self.setObjectName("main")
+        self.setMinimumSize(840, 590)
+        self.resize(930, 640)
+        self.settings = QSettings("UWC", "UWC")
+        self.devices = []
+        self.selected = 0
+        self.notified = set()
+        self.pending = 0
+        self.thread = QThread(self)
+        self.worker = Worker()
+        self.worker.moveToThread(self.thread)
+        self.inspect.connect(self.worker.inspect)
+        self.worker.finished.connect(self.updated)
+        self.thread.finished.connect(self.worker.deleteLater)
+        self.thread.start()
+        self.timer = QTimer(self)
+        self.timer.setInterval(10000)
+        self.timer.timeout.connect(self.refresh)
+        self.build()
+        self.setup_tray()
+        self.timer.start()
+        self.refresh()
+
+    def build(self):
+        main = layout(self, True, spacing=0)
+        rail = QFrame()
+        rail.setObjectName("rail")
+        rail.setFixedWidth(314)
+        main.addWidget(rail)
+        sidebar = layout(rail, padding=17, spacing=14)
+        brand = layout(None, True, 6, 12)
+        logo = QLabel()
+        logo.setPixmap(QIcon(LOGO).pixmap(38, 38))
+        brand.addWidget(logo)
+        brand.addWidget(label("UWC", 24, "#f2f7fa", 750))
+        brand.addStretch()
+        self.refresh_button = button("", self.refresh)
+        self.refresh_button.setIcon(QIcon(icon("refresh", "#c5d4de")))
+        self.refresh_button.setFixedSize(38, 38)
+        self.refresh_button.setToolTip("Обновить")
+        self.refresh_button.setAccessibleName("Обновить")
+        brand.addWidget(self.refresh_button)
+        sidebar.addLayout(brand)
+        self.count = label("  УСТРОЙСТВА", 12, DIM, 650)
+        sidebar.addWidget(self.count)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner = QWidget()
+        self.rows = layout(inner, spacing=4)
+        scroll.setWidget(inner)
+        sidebar.addWidget(scroll, 1)
+        self.alerts = button("", self.set_alert)
+        self.show_threshold()
+        sidebar.addWidget(self.alerts)
+        self.stamp = label("Поиск устройств…", 12)
+        self.stamp.setAlignment(Qt.AlignCenter)
+        sidebar.addWidget(self.stamp)
+        body = layout(None, padding=30, spacing=10)
+        self.detail = layout(None, spacing=12)
+        self.detail.addWidget(label("Поиск устройств…"))
+        body.addLayout(self.detail, 1)
+        self.warning = label("", 12, "#ffcb81")
+        self.warning.setWordWrap(True)
+        self.warning.hide()
+        body.addWidget(self.warning)
+        main.addLayout(body, 1)
+
+    def setup_tray(self):
+        self.tray = QSystemTrayIcon(QIcon(LOGO), self)
+        self.menu = QMenu(self)
+        self.menu.addAction("Открыть UWC", self.reveal)
+        self.menu.addAction("Обновить", self.refresh)
+        self.menu.addSeparator()
+        self.menu.addAction("Выход", QApplication.quit)
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(self.tray_activated)
+        self.tray.show()
+
+    def tray_activated(self, reason):
+        if reason == QSystemTrayIcon.Trigger:
+            self.reveal()
+
+    def reveal(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def closeEvent(self, event):
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.hide()
+            event.ignore()
+        else:
+            QApplication.quit()
+
+    def shutdown(self):
+        self.timer.stop()
+        self.tray.hide()
+        self.thread.quit()
+        self.thread.wait()
+
+    def refresh(self):
+        if not self.pending:
+            self.submit(None)
+
+    def submit(self, action):
+        self.pending += 1
+        self.refresh_button.setEnabled(False)
+        self.stamp.setText("Обновление…" if not action else "Применение…")
+        self.inspect.emit(action)
+
+    @Slot(object, object, str)
+    def updated(self, devices, warnings, error):
+        self.pending -= 1
+        if not self.pending:
+            self.refresh_button.setEnabled(True)
+            self.stamp.setText(time.strftime("Обновлено в %H:%M:%S"))
+        self.warning.setText("  ·  ".join(warnings))
+        self.warning.setVisible(bool(warnings))
+        self.tray.setToolTip("\n".join(
+            f"{d.name}   {level_text(d) or STATES[d.state]}" for d in devices) or "UWC")
+        self.check_levels(devices)
+        if devices != self.devices or not devices:
+            if self.devices:
+                old = self.devices[self.selected]
+                self.selected = next((i for i, d in enumerate(devices)
+                                      if (d.name, d.source, d.bluez, d.sink, d.mouse) ==
+                                      (old.name, old.source, old.bluez, old.sink, old.mouse)),
+                                     min(self.selected, max(len(devices)-1, 0)))
+            self.devices = devices
+            self.select(self.selected)
+        if error:
+            QMessageBox.warning(self, "UWC", error)
+
+    def show_threshold(self):
+        self.threshold = self.settings.value("threshold", 20, type=int)
+        self.alerts.setText(f"Низкий заряд   ·   {self.threshold}%" if self.threshold
+                            else "Уведомления отключены")
+
+    def set_alert(self):
+        value, ok = QInputDialog.getInt(self, "Уведомления",
+                                        "Порог заряда в % (0 — отключить)", self.threshold, 0, 100)
+        if ok:
+            self.settings.setValue("threshold", value)
+            self.show_threshold()
+            self.notified.clear()
+            self.check_levels(self.devices)
+
+    def check_levels(self, devices):
+        for d in devices:
+            if d.battery is None or not self.threshold:
+                continue
+            key = (d.name, d.source, d.bluez)
+            if d.charging or d.battery > self.threshold:
+                self.notified.discard(key)
+            elif key not in self.notified:
+                self.tray.showMessage("Низкий заряд", f"{d.name} · {d.battery}%")
+                self.notified.add(key)
+
+    def select(self, index):
+        if self.devices and index >= len(self.devices):
+            return
+        self.selected = index
+        self.count.setText(f"  УСТРОЙСТВА    {len(self.devices)}")
+        clear(self.rows)
+        clear(self.detail)
+        for i, device in enumerate(self.devices):
+            self.rows.addWidget(device_row(device, i == index, lambda _, n=i: self.select(n)))
+        self.rows.addStretch()
+        if not self.devices:
+            self.detail.addWidget(label("Поддерживаемые устройства не найдены", 17))
+            return
+        d = self.devices[index]
+        title = label(d.name, 26, "#f2f6f9", 700)
+        title.setWordWrap(True)
+        self.detail.addWidget(title)
+        line = layout(None, True)
+        line.addWidget(label("●  " + STATES[d.state], 14, GREEN if d.state == "online" else DIM, 600))
+        extra = "   ·   2,4 ГГц" if d.source in ("Mouse Dock Pro", "Keychron Link") else ""
+        line.addWidget(label("  /   " + d.source + extra))
+        line.addStretch()
+        self.detail.addLayout(line)
+        self.detail.addWidget(Artwork(d.kind), 1)
+        if d.battery is not None:
+            self.battery_card(d)
+        if d.dpi:
+            x, y = d.dpi
+            value = str(x) if x == y else f"{x} × {y}"
+            self.action_card("Чувствительность", f"{value} DPI", "Изменить",
+                             lambda: self.change_dpi(d))
+        if d.sink is not None:
+            self.action_card("Звук", "Выключен" if d.muted else f"{d.volume}%",
+                             "Громкость", lambda: self.change_volume(d),
+                             ("Включить" if d.muted else "Выключить",
+                              lambda: self.submit(lambda: system.audio_action(d.sink, "mute", not d.muted))))
+        if d.bluez:
+            enable = d.state != "online"
+            self.action_card("Bluetooth", STATES[d.state], "Подключить" if enable else "Отключить",
+                             lambda: self.submit(lambda: system.connect(d.bluez, enable)))
+        if d.battery is None:
+            note = d.note or ("Статус устройства за приёмником неизвестен"
+                              if d.state == "receiver" else "Уровень заряда недоступен")
+            if "case" in d.parts:
+                note = f"Последний заряд кейса · {d.parts['case']}%"
+            if d.source == "Keychron Link":
+                note = f"Устройство {note}   ·   Заряд недоступен"
+            message = label(note)
+            message.setWordWrap(True)
+            self.detail.addWidget(message)
+
+    def card(self):
+        frame = QFrame()
+        frame.setObjectName("card")
+        self.detail.addWidget(frame)
+        return layout(frame, padding=18, spacing=12)
+
+    def battery_card(self, d):
+        box = self.card()
+        line = layout(None, True)
+        line.addWidget(label("Заряд", 16, "#ecf4f9", 600))
+        if d.charging is not None:
+            line.addWidget(label("  Заряжается" if d.charging else "  Не заряжается"))
+        line.addStretch()
+        line.addWidget(label(f"{d.battery}%", 20, GREEN, 700))
+        box.addLayout(line)
+        bar = QProgressBar()
+        bar.setTextVisible(False)
+        bar.setFixedHeight(8)
+        bar.setValue(d.battery)
+        box.addWidget(bar)
+        if d.parts:
+            info = label(d.note + ("   ·   *Последние данные" if "case" in d.parts else ""))
+            info.setWordWrap(True)
+            box.addWidget(info)
+
+    def action_card(self, title, value, text, callback, other=None):
+        box = self.card()
+        line = layout(None, True, spacing=12)
+        info = layout(None, spacing=3)
+        info.addWidget(label(title, 13))
+        info.addWidget(label(value, 16, "#ecf4f9", 650))
+        line.addLayout(info, 1)
+        if other:
+            line.addWidget(button(*other))
+        line.addWidget(button(text, callback))
+        box.addLayout(line)
+
+    def change_dpi(self, d):
+        value, ok = QInputDialog.getInt(self, "Чувствительность", "DPI по обеим осям",
+                                        d.dpi[0], 100, 16000, 50)
+        if ok:
+            self.submit(lambda: razer.set_dpi(d.mouse, value))
+
+    def change_volume(self, d):
+        value, ok = QInputDialog.getInt(self, d.name, "Громкость выхода, %", d.volume, 0, 100)
+        if ok:
+            self.submit(lambda: system.audio_action(d.sink, "volume", value))
+
+
+def run(tray_only):
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("UWC")
+    app.setDesktopFileName("uwc")
+    app.setWindowIcon(QIcon(LOGO))
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+    app.setQuitOnLastWindowClosed(False)
+    name = str(Path(QStandardPaths.writableLocation(QStandardPaths.RuntimeLocation)) / "uwc.sock")
+    client = QLocalSocket()
+    client.connectToServer(name)
+    if client.waitForConnected(500):
+        return 0
+    server = QLocalServer()
+    QLocalServer.removeServer(name)
+    if not server.listen(name):
+        raise SystemExit(server.errorString())
+    window = Window()
+
+    def activate():
+        connection = server.nextPendingConnection()
+        connection.close()
+        window.reveal()
+
+    server.newConnection.connect(activate)
+    app.aboutToQuit.connect(window.shutdown)
+    app.aboutToQuit.connect(server.close)
+    if not tray_only or not QSystemTrayIcon.isSystemTrayAvailable():
+        window.show()
+    return app.exec()
