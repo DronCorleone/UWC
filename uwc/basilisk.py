@@ -306,13 +306,24 @@ def commands(snapshot, name, value):
         return [(2, 12, header + bytes.fromhex(value), MOUSE)]
     _check(index in ZONES and kind in ("effect", "brightness"))
     target = DOCK if index == 15 else MOUSE
-    prefix = bytes([1 if target == DOCK else profile, index])
+    # Dock reads expose 0x0f, but its write endpoint is ZERO_LED.
+    prefix = b"\x01\x00" if target == DOCK else bytes([profile, index])
     if kind == "brightness":
         _check(0 <= value <= 255)
         return [(15, 4, prefix + bytes([value]), target)]
     data = bytes.fromhex(value)
     _check(effect_valid(data), "Неизвестный эффект")
     return [(15, 2, prefix + data, target)]
+
+
+def send_frame(path, profile, colors):
+    """Submit one volatile RGB frame. There is no per-cell readback."""
+    _check(len(colors) == 14 and all(isinstance(c, bytes) and len(c) == 3 for c in colors))
+    with razer._open(path) as dev:
+        _check(identify(dev) == profile, "Изменился профиль. Обновите данные")
+        payload = bytes([1, 0, 0, 13, 0]) + b"".join(colors)
+        _set(dev, 15, 3, payload, MOUSE)
+    return "Док принял кадр. Проверьте цвета на мыши, обратного чтения точек нет."
 
 
 def _write(dev, snapshot, name, value, reports):

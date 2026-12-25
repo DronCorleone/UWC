@@ -42,12 +42,12 @@ class Task(QThread):
     def __init__(self, path, operation):
         super().__init__()
         self.path, self.operation = path, operation
-        self.result = self.error = None
+        self.result = self.error = self.message = None
 
     def run(self):
         try:
             if self.operation:
-                self.operation()
+                self.message = self.operation()
             self.result = b.inspect(self.path)
         except b.SettingsError as error:
             self.error = str(error)
@@ -287,7 +287,7 @@ class MouseDialog(QDialog):
         self.tabs.setEnabled(True)
         self.reset()
         if task.operation:
-            self.status.setText("Данные перечитаны. Мышь подтвердила запись.")
+            self.status.setText(task.message or "Данные перечитаны. Мышь подтвердила запись.")
 
     def reset(self):
         self.draft = deepcopy(self.snapshot.values)
@@ -503,6 +503,55 @@ class MouseDialog(QDialog):
                 row(box, label("Яркость · 0–255"), None, value)
             if effect in self.draft:
                 self.effect_controls(box, effect)
+
+        box.addSpacing(10)
+        self.custom_lighting(box)
+
+    def custom_lighting(self, box):
+        heading(box, "Цвет каждой точки · экспериментально",
+                "Нажмите на точку, чтобы выбрать цвет. Указана локальная палитра UWC. "
+                "Кадр временно заменяет эффекты до перезапуска мыши. Чтение цветов недоступно.")
+        if not any(self.draft.get(f"brightness/{zone}") for zone in (1, 4, 10)):
+            heading(box, "Яркость зон на нуле или неизвестна", "Сначала настройте яркость выше и нажмите «Применить».")
+        default = "69efbd" * 14
+        stored = self.settings.value("basilisk/palette", default)
+        if len(stored) != 84 or not all(c in "0123456789abcdef" for c in stored):
+            stored = default
+        colors = [stored[i:i+6] for i in range(0, 84, 6)]
+        grid = QGridLayout()
+        box.addLayout(grid)
+        cells = []
+
+        def paint(index, color):
+            colors[index] = color
+            ink = "#101820" if QColor("#" + color).lightness() > 130 else "white"
+            cells[index].setStyleSheet(f"background: #{color}; color: {ink};")
+            cells[index].setToolTip("#" + color.upper())
+
+        def pick(index):
+            chosen = QColorDialog.getColor(QColor("#" + colors[index]), self, "Цвет подсветки")
+            if chosen.isValid():
+                for i in (range(14) if index == -1 else [index]):
+                    paint(i, chosen.name()[1:])
+                self.settings.setValue("basilisk/palette", "".join(colors))
+
+        positions = [("Логотип", 3, 1), ("Колесо", 0, 1)]
+        positions.extend((f"Слева {i+1}", i, 0) for i in range(5))
+        positions.extend((f"Справа {5-i}", 4-i, 2) for i in range(5))
+        positions.extend([("Сзади 1", 5, 0), ("Сзади 2", 5, 2)])
+        for index, (title, line, column) in enumerate(positions):
+            cell = button(title, lambda _, i=index: pick(i))
+            cells.append(cell)
+            grid.addWidget(cell, line, column)
+            paint(index, colors[index])
+
+        def send():
+            rgb = [bytes.fromhex(color) for color in colors]
+            profile = self.snapshot.profile
+            self.memory_action("Передать временные цвета на мышь? Сверить их можно только визуально.",
+                               lambda: b.send_frame(self.path, profile, rgb))
+
+        row(box, button("Один цвет для всех", lambda: pick(-1)), None, button("Передать кадр", send))
 
     def effect_controls(self, box, key):
         data = bytes.fromhex(self.draft[key])
