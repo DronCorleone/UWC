@@ -71,6 +71,8 @@ class PanelTests(unittest.TestCase):
         live = Device("V6", "keyboard", "Bluetooth", "online", 57, bluez="/secret", v6_max=True)
         self.assertEqual(panel.key(board), panel.key(live))
         self.assertEqual(len(set(panel.keys([board, live]))), 2)
+        board.state = "offline"
+        self.assertEqual(panel.keys([board, live])[1], panel.key(board))
         self.assertEqual(panel.entry(board, 20)["text"], "51–60%")
         self.assertIn("Fn+B", panel.entry(board, 20)["detail"])
         self.assertEqual(panel.entry(live, 20)["text"], "57%")

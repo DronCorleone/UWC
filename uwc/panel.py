@@ -25,14 +25,18 @@ def key(device):
 
 
 def keys(devices):
-    ids = [key(d) for d in devices]
-    # Keep multiple boards separate if both transports are present at once.
-    return [key_for_link(d) if d.v6_max and ids.count(k) > 1 else k
-            for d, k in zip(devices, ids)]
-
-
-def key_for_link(device):
-    return hashlib.sha256((device.bluez or device.panel_id or device.source).encode()).hexdigest()
+    # When BlueZ also lists a disconnected keyboard, let the active V6
+    # keep its pin as the user switches between Bluetooth and Keychron Link.
+    primary = next((d for d in devices if d.v6_max and d.state == "online"),
+                   next((d for d in devices if d.v6_max), None))
+    result = []
+    for device in devices:
+        if device.v6_max and device is not primary:
+            link = device.bluez or device.panel_id or device.source
+            result.append(hashlib.sha256(link.encode()).hexdigest())
+        else:
+            result.append(key(device))
+    return result
 
 
 def entry(device, threshold):

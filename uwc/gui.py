@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, QStandardPaths, QThread, QTimer, Qt, Signal, Slot
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QColor, QIcon, QPainter
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox,
@@ -36,6 +36,10 @@ QPushButton#row { text-align: left; padding: 0; border: 1px solid transparent;
 QPushButton#row:hover { background: #232c37; }
 QPushButton#row:checked { background: #213b39; border: 1px solid #356156; }
 QPushButton#row QWidget { background: transparent; }
+QCheckBox#panelPin { color: #bfced9; font-size: 13px; spacing: 8px; }
+QCheckBox#panelPin:checked { color: #69efbd; }
+QCheckBox#panelPin:hover { color: #eff8ff; }
+QCheckBox#panelPin::indicator { width: 32px; height: 18px; border: 0; background: transparent; }
 QProgressBar { background: #36434e; border: 0; border-radius: 4px; }
 QProgressBar::chunk { background: #69efbd; border-radius: 4px; }
 QMenu { background: #212933; padding: 6px; border: 1px solid #3c4651; }
@@ -109,6 +113,30 @@ def device_row(device, selected, callback):
     for child in row.findChildren(QLabel):
         child.setAttribute(Qt.WA_TransparentForMouseEvents)
     return row
+
+
+class PanelPin(QCheckBox):
+    """Keep the native checkbox semantics, paint a high-contrast switch."""
+
+    def __init__(self, checked):
+        super().__init__("На панелях задач")
+        self.setObjectName("panelPin")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Показывать значок устройства и заряд на всех панелях с виджетом UWC")
+        self.setChecked(checked)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        enabled = self.isChecked()
+        top = (self.height() - 18) // 2
+        painter.setBrush(QColor(GREEN if enabled else "#4b5c6e"))
+        painter.drawRoundedRect(0, top, 32, 18, 9, 9)
+        painter.setBrush(QColor("#16372f" if enabled else "#e2e8ef"))
+        painter.drawEllipse(17 if enabled else 3, top + 3, 12, 12)
+        painter.end()
 
 
 class Worker(QObject):
@@ -270,11 +298,12 @@ class Window(QWidget):
         self.check_levels(devices)
         if devices != self.devices or not devices:
             if self.devices:
-                old = self.devices[self.selected]
-                self.selected = next((i for i, d in enumerate(devices)
-                                      if (d.name, d.source, d.bluez, d.sink, d.mouse) ==
-                                      (old.name, old.source, old.bluez, old.sink, old.mouse)),
-                                     min(self.selected, max(len(devices)-1, 0)))
+                identity = panel.keys(self.devices)[self.selected]
+                incoming = panel.keys(devices)
+                if identity in incoming:
+                    self.selected = incoming.index(identity)
+                else:
+                    self.selected = min(self.selected, max(len(devices)-1, 0))
             self.devices = devices
             self.select(self.selected)
         if error:
@@ -333,11 +362,7 @@ class Window(QWidget):
         line.addWidget(label("  /   " + d.source + extra))
         line.addStretch()
         identity = panel.keys(self.devices)[index]
-        pin = QCheckBox("На панелях задач")
-        pin.setObjectName("panelPin")
-        pin.setCursor(Qt.PointingHandCursor)
-        pin.setToolTip("Показывать значок устройства и заряд на всех панелях с виджетом UWC")
-        pin.setChecked(identity in self.panel.pins)
+        pin = PanelPin(identity in self.panel.pins)
         pin.toggled.connect(lambda checked: self.pin_device(identity, checked))
         line.addWidget(pin)
         self.detail.addLayout(line)
