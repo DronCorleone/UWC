@@ -91,9 +91,8 @@ def reconcile(devices):
     if len(links) > 1 or len(bluetooth) > 1:
         return
     if links and bluetooth and bluetooth[0].state == "online" and links[0].state == "offline":
-        index = devices.index(links[0])
         devices.remove(bluetooth[0])
-        devices[index] = bluetooth[0]
+        devices[devices.index(links[0])] = bluetooth[0]
     active = [d for d in devices if d.v6_max and d.state == "online"]
     if len(active) == 1 and active[0].battery is None:
         active[0].manual_allowed = True

@@ -71,18 +71,26 @@ for x, angle in [(149, -29), (251, 29)]:
     <rect x="-21" y="-24" width="42" height="40" rx="17" fill="#252c33"/>
     <circle cy="-4" r="3" fill="#87e0c3"/></g>'''
 
-KEYBOARD = """<g transform="translate(200 116) rotate(-8) translate(-172 -69)">
-<rect width="344" height="144" rx="14" fill="#0b1014" stroke="#5d696f"/>
-<rect width="344" height="139" rx="14" fill="url(#body)"/>"""
-for row in range(5):
-    for col in range(14):
-        if row == 4 and 4 <= col <= 8:
-            continue
-        width = 137 if row == 4 and col == 3 else 22
-        fill = "#65dab4" if (row, col) in [(0, 0), (2, 13)] else "#353e46"
-        KEYBOARD += f'''<rect x="{11+23*col}" y="{10+24*row}" width="{width}"
-             height="22" rx="4" fill="{fill}" stroke="#11161c" stroke-width="2"/>'''
-KEYBOARD += "</g>"
+def keyboard_shape(keys):
+    shape = """<g transform="translate(200 116) rotate(-8) translate(-172 -69)">
+    <rect width="344" height="144" rx="14" fill="#0b1014" stroke="#5d696f"/>
+    <rect width="344" height="139" rx="14" fill="url(#body)"/>"""
+    for row in range(5):
+        for col in range(14):
+            if row == 4 and 4 <= col <= 8:
+                continue
+            width = 137 if row == 4 and col == 3 else 22
+            lit = row == 0 and 1 <= col <= keys
+            color = "#65dab4" if lit else "#353e46"
+            x = 11 + 23 * col
+            shape += (f'<rect x="{x}" y="{10 + 24*row}" width="{width}" height="22"'
+                      f' rx="4" fill="{color}" stroke="#11161c" stroke-width="2"/>')
+            if row == 0 and 1 <= col <= 10:
+                ink = "#122e2b" if lit else "#b1bfcb"
+                shape += (f'<text x="{x+11}" y="25" text-anchor="middle" fill="{ink}" '
+                          f'font-size="11">{col % 10}</text>')
+    return shape + "</g>"
+
 
 GAMEPAD = """
 <path d="M146 54h108q42 0 54 46l12 66q3 62-63-10H143q-66 72-63 10l12-66q12-46 54-46z" fill="url(#body)" stroke="#63737d"/>
@@ -91,16 +99,16 @@ GAMEPAD = """
 <circle cx="171" cy="133" r="16" fill="#151a20" stroke="#55646a"/>
 <circle cx="225" cy="133" r="16" fill="#151a20" stroke="#55646a"/>"""
 
-SHAPES = {"mouse": MOUSE, "keyboard": KEYBOARD, "headset": HEADSET,
+SHAPES = {"mouse": MOUSE, "keyboard": keyboard_shape(0), "headset": HEADSET,
           "buds": BUDS, "gamepad": GAMEPAD}
 
 
 class Artwork(QWidget):
-    def __init__(self, kind):
+    def __init__(self, kind, keys=0):
         super().__init__()
         self.setMinimumHeight(190)
         self.kind = kind
-        shape = SHAPES.get(kind, "")
+        shape = keyboard_shape(keys) if kind == "keyboard" and keys else SHAPES.get(kind, "")
         self.renderer = QSvgRenderer(f'''<svg xmlns="http://www.w3.org/2000/svg"
           viewBox="0 0 400 232"><defs>
           <linearGradient id="body" x1="0" x2="0.9" y1="0" y2="0.8">

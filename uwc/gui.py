@@ -320,7 +320,7 @@ class Window(QWidget):
         line.addWidget(label("  /   " + d.source + extra))
         line.addStretch()
         self.detail.addLayout(line)
-        self.detail.addWidget(Artwork(d.kind), 1)
+        self.detail.addWidget(Artwork(d.kind, d.manual.keys if d.manual else 0), 1)
         if d.battery is not None:
             self.battery_card(d)
         elif d.manual_allowed:
