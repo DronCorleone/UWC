@@ -1,0 +1,2 @@
+# Razer BlackShark V2 Pro 2023 receiver. Give only the active seat user HID access.
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0555", TAG+="uaccess"
