@@ -38,7 +38,7 @@ Comment[ru]=Беспроводные устройства, заряд и зву�
 Exec="$launcher"
 Icon=$root/uwc/uwc.svg
 Terminal=false
-Categories=Utility;HardwareSettings;Qt;
+Categories=Settings;HardwareSettings;Qt;
 Keywords=mouse;battery;wireless;razer;
 Keywords[ru]=мышь;заряд;батарея;устройства;
 DESKTOP
