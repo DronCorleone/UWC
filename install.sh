@@ -16,9 +16,13 @@ for target in "$launcher" "$desktop"; do
 done
 
 if [[ "${1:-}" == "--uninstall" ]]; then
+    login="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/uwc.desktop"
+    if [[ -f "$login" && ! -L "$login" ]] && grep -Fxq 'X-UWC-Managed=true' "$login"; then
+        rm -f -- "$login"
+    fi
     rm -f -- "$launcher" "$desktop"
 elif [[ $# == 0 ]]; then
-    python3 -c 'import hid; from PySide6 import QtWidgets, QtNetwork, QtSvg'
+    python3 -c 'import hid; from PySide6 import QtWidgets, QtNetwork, QtSvg, QtDBus'
     mkdir -p "$bin" "$apps"
     {
         printf '#!/usr/bin/env bash\n%s\n' "$marker"

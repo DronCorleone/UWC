@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QScrollArea, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from . import basilisk, hub, keychron, panel, razer, system
+from . import __version__, autostart, basilisk, hub, keychron, panel, razer, system
 from .art import Artwork, icon
 from .model import STATES
 
@@ -36,10 +36,10 @@ QPushButton#row { text-align: left; padding: 0; border: 1px solid transparent;
 QPushButton#row:hover { background: #232c37; }
 QPushButton#row:checked { background: #213b39; border: 1px solid #356156; }
 QPushButton#row QWidget { background: transparent; }
-QCheckBox#panelPin { color: #bfced9; font-size: 13px; spacing: 8px; }
-QCheckBox#panelPin:checked { color: #69efbd; }
-QCheckBox#panelPin:hover { color: #eff8ff; }
-QCheckBox#panelPin::indicator { width: 32px; height: 18px; border: 0; background: transparent; }
+QCheckBox[uwcSwitch="true"] { color: #bfced9; font-size: 13px; spacing: 8px; }
+QCheckBox[uwcSwitch="true"]:checked { color: #69efbd; }
+QCheckBox[uwcSwitch="true"]:hover { color: #eff8ff; }
+QCheckBox[uwcSwitch="true"]::indicator { width: 32px; height: 18px; border: 0; background: transparent; }
 QProgressBar { background: #36434e; border: 0; border-radius: 4px; }
 QProgressBar::chunk { background: #69efbd; border-radius: 4px; }
 QMenu { background: #212933; padding: 6px; border: 1px solid #3c4651; }
@@ -115,15 +115,15 @@ def device_row(device, selected, callback):
     return row
 
 
-class PanelPin(QCheckBox):
+class Switch(QCheckBox):
     """Keep the native checkbox semantics, paint a high-contrast switch."""
 
-    def __init__(self, checked):
-        super().__init__("На панелях задач")
-        self.setObjectName("panelPin")
+    def __init__(self, title, name, tooltip):
+        super().__init__(title)
+        self.setObjectName(name)
+        self.setProperty("uwcSwitch", True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip("Показывать значок устройства и заряд на всех панелях с виджетом UWC")
-        self.setChecked(checked)
+        self.setToolTip(tooltip)
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -200,6 +200,7 @@ class Window(QWidget):
         logo.setPixmap(QIcon(LOGO).pixmap(38, 38))
         brand.addWidget(logo)
         brand.addWidget(label("UWC", 24, "#f2f7fa", 750))
+        brand.addWidget(label(__version__, 12))
         brand.addStretch()
         self.refresh_button = button("", self.refresh)
         self.refresh_button.setIcon(QIcon(icon("refresh", "#c5d4de")))
@@ -220,6 +221,10 @@ class Window(QWidget):
         self.alerts = button("", self.set_alert)
         self.show_threshold()
         sidebar.addWidget(self.alerts)
+        self.login = Switch("Автозапуск при входе", "autostart",
+                            "Запускать UWC в трее при входе в систему")
+        self.login.clicked.connect(self.set_autostart)
+        sidebar.addWidget(self.login, 0, Qt.AlignHCenter)
         self.stamp = label("Поиск устройств…", 12)
         self.stamp.setAlignment(Qt.AlignCenter)
         sidebar.addWidget(self.stamp)
@@ -239,10 +244,33 @@ class Window(QWidget):
         self.menu.addAction("Открыть UWC", self.reveal)
         self.menu.addAction("Обновить", self.refresh)
         self.menu.addSeparator()
+        self.login_action = self.menu.addAction("Автозапуск при входе")
+        self.login_action.setCheckable(True)
+        self.login_action.triggered.connect(self.set_autostart)
+        self.menu.aboutToShow.connect(self.sync_autostart)
+        self.sync_autostart()
         self.menu.addAction("Выход", QApplication.quit)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.tray_activated)
         self.tray.show()
+
+    def sync_autostart(self):
+        try:
+            active = autostart.enabled()
+        except OSError as exc:
+            active = False
+            self.login.setToolTip(str(exc))
+        else:
+            self.login.setToolTip("Запускать UWC в трее при входе в систему")
+        self.login.setChecked(active)
+        self.login_action.setChecked(active)
+
+    def set_autostart(self, checked):
+        try:
+            autostart.set_enabled(checked)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Автозапуск UWC", str(exc))
+        self.sync_autostart()
 
     def tray_activated(self, reason):
         if reason == QSystemTrayIcon.Trigger:
@@ -257,6 +285,7 @@ class Window(QWidget):
         self.panel.update(self.devices, self.threshold)
 
     def reveal(self):
+        self.sync_autostart()
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -362,7 +391,9 @@ class Window(QWidget):
         line.addWidget(label("  /   " + d.source + extra))
         line.addStretch()
         identity = panel.keys(self.devices)[index]
-        pin = PanelPin(identity in self.panel.pins)
+        pin = Switch("На панелях задач", "panelPin",
+                     "Показывать значок устройства и заряд на всех панелях с виджетом UWC")
+        pin.setChecked(identity in self.panel.pins)
         pin.toggled.connect(lambda checked: self.pin_device(identity, checked))
         line.addWidget(pin)
         self.detail.addLayout(line)
@@ -505,6 +536,7 @@ class Window(QWidget):
 def run(tray_only):
     app = QApplication(sys.argv[:1])
     app.setApplicationName("UWC")
+    app.setApplicationVersion(__version__)
     app.setDesktopFileName("uwc")
     app.setWindowIcon(QIcon(LOGO))
     app.setStyle("Fusion")
@@ -514,6 +546,12 @@ def run(tray_only):
     client = QLocalSocket()
     client.connectToServer(name)
     if client.waitForConnected(500):
+        if not tray_only:
+            client.write(b"show")
+            client.flush()
+            client.disconnectFromServer()
+            if client.bytesToWrite():
+                client.waitForBytesWritten(500)
         return 0
     server = QLocalServer()
     QLocalServer.removeServer(name)
@@ -525,12 +563,26 @@ def run(tray_only):
 
     def activate():
         connection = server.nextPendingConnection()
-        connection.close()
-        window.reveal()
+
+        def receive():
+            if connection.readAll() == b"show":
+                window.reveal()
+
+        connection.readyRead.connect(receive)
+        connection.disconnected.connect(connection.deleteLater)
+        if connection.bytesAvailable():
+            receive()
 
     server.newConnection.connect(activate)
     app.aboutToQuit.connect(window.shutdown)
     app.aboutToQuit.connect(server.close)
-    if not tray_only or not QSystemTrayIcon.isSystemTrayAvailable():
+    if not tray_only:
         window.show()
+    elif not QSystemTrayIcon.isSystemTrayAvailable():
+        # Plasma may still be starting. Qt registers the tray icon when it appears.
+        def check_tray():
+            if not QSystemTrayIcon.isSystemTrayAvailable():
+                window.show()
+
+        QTimer.singleShot(15000, check_tray)
     return app.exec()

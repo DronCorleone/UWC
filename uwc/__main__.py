@@ -3,12 +3,14 @@ import json
 import sys
 import time
 
+from . import __version__
 from .hub import scan
 from .model import STATES
 
 
 def main():
     parser = argparse.ArgumentParser(description="Universal Wireless Controller")
+    parser.add_argument("--version", action="version", version=f"UWC {__version__}")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--json", action="store_true", help="Статус устройств в JSON")
     mode.add_argument("--list", action="store_true", help="Статус в терминале")

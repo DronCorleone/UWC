@@ -106,3 +106,26 @@ class DesktopTests(unittest.TestCase):
             self.assertTrue(pin().isChecked())
             pin().click()
             self.assertEqual(self.window.panel.Devices(), "[]")
+
+    def test_autostart_controls_share_the_login_entry(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp):
+            launcher = Path(tmp) / ".local/bin/uwc"
+            launcher.parent.mkdir(parents=True)
+            launcher.touch(mode=0o755)
+            self.window.sync_autostart()
+            self.assertFalse(self.window.login.isChecked())
+            self.window.login.click()
+            self.assertTrue(gui.autostart.enabled())
+            self.assertTrue(self.window.login_action.isChecked())
+            self.window.login_action.trigger()
+            self.assertFalse(gui.autostart.enabled())
+            self.assertFalse(self.window.login.isChecked())
+            launcher.unlink()
+            with patch.object(gui.QMessageBox, "warning") as warn:
+                self.window.login.click()
+                warn.assert_called_once()
+            self.assertFalse(self.window.login.isChecked())
+            self.assertFalse(self.window.login_action.isChecked())
